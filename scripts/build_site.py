@@ -800,6 +800,11 @@ PAGE = r"""<!doctype html>
   <title>__TITLE__</title>
   <meta name="description" content="Web builds of the ArtCraft apps, running entirely in your browser.">
   <link rel="preload" href="assets/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="assets/pwa/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/pwa/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="ArtCraft">
   <script>try{const t=localStorage.getItem("theme");if(t&&t!=="system")document.documentElement.dataset.theme=t}catch(e){}</script>
   <style>
 @font-face{font-family:Archivo;src:url("assets/fonts/archivo-latin.woff2") format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
@@ -826,6 +831,11 @@ button,select{cursor:pointer}
 .segments{display:flex;border-left:1px solid var(--line);padding-left:12px}
 .segments button{border:0;padding:5px 8px;font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase}
 .segments button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.install{padding:6px 10px;border:1px solid var(--ink);background:var(--ink);color:var(--bg)}
+.install:hover{opacity:.85}
+.offline{position:absolute;top:12px;right:12px;z-index:2;font:500 10px var(--mono);letter-spacing:.08em;text-transform:uppercase;
+  padding:3px 7px;border-radius:99px;background:rgba(8,9,10,.72);color:#fff;backdrop-filter:blur(4px)}
+.offline::before{content:"● ";color:#5fd38d}
 #theme{padding:7px;font-size:12px;max-width:142px;background:var(--bg)}
 .toolbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:20px 0 8px}
 .search-sort{display:flex;gap:10px;align-items:center;margin-left:auto;flex-wrap:wrap}
@@ -917,6 +927,7 @@ td.num{width:1%}td.links-cell .links{gap:10px}
     <a class="brand" href="./">__TITLE__</a>
     <span class="suite hud">Craft App Suite</span>
     <div class="topbar-end">
+      <button id="install" type="button" class="install hud" hidden>Install app</button>
       <div class="segments" role="group" aria-label="View">
         <button type="button" data-view="grid" aria-pressed="true">Grid</button>
         <button type="button" data-view="table" aria-pressed="false">Table</button>
@@ -958,6 +969,7 @@ td.num{width:1%}td.links-cell .links{gap:10px}
     : `<span class="logo monogram" aria-hidden="true">${esc(a.name[0])}</span>`;
   const links = (a) => `<span class="links">${a.website ? `<a href="${esc(a.website)}" rel="noopener">Website ↗</a>` : ""}<a href="${esc(a.repo_url)}" rel="noopener">GitHub ↗</a></span>`;
   const pre = (a) => a.prerelease ? `<span class="pill">pre-release</span>` : "";
+  let offlineReady = new Set();
   const byline = (a) => !a.official && a.publisher ? `<p class="byline">by ${esc(a.publisher)}</p>` : "";
 
   const media = (a) => a.shot
@@ -971,7 +983,7 @@ td.num{width:1%}td.links-cell .links{gap:10px}
   const card = (a) => `
     <article class="tile tint" style="${vars(a)}">
       <a class="tile-link" href="${esc(a.path)}"><span class="sr-only">Open ${esc(a.name)}</span></a>
-      <div class="media">${media(a)}<span class="number">${a.num}</span></div>
+      <div class="media">${media(a)}<span class="number">${a.num}</span>${offlineReady.has(a.id) ? `<span class="offline" title="Opened before: works without internet">Offline</span>` : ""}</div>
       <div class="tile-body">
         <div class="tile-title">${a.shot ? badge(a) : ""}<h2 class="name">${name(a)}${pre(a)}</h2></div>
         ${a.tagline ? `<p class="tagline">${esc(a.tagline)}</p>` : ""}${byline(a)}
@@ -1025,11 +1037,103 @@ td.num{width:1%}td.links-cell .links{gap:10px}
     else document.documentElement.dataset.theme = theme.value;
   });
   render();
+
+  // Offline support / installable app (service worker: sw.js).
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      if (e.data?.type !== "offline-status") return;
+      offlineReady = new Set(e.data.ready); render();
+    });
+    const ask = () => navigator.serviceWorker.controller?.postMessage({ type: "offline-status" });
+    navigator.serviceWorker.register("sw.js").then(() => navigator.serviceWorker.ready).then(ask).catch((err) => console.warn("service worker:", err));
+    navigator.serviceWorker.addEventListener("controllerchange", ask);
+    addEventListener("pageshow", ask);
+  }
+  const installBtn = $("#install");
+  let installEvent = null;
+  addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvent = e; installBtn.hidden = false; });
+  installBtn.addEventListener("click", async () => {
+    if (!installEvent) return;
+    installEvent.prompt();
+    await installEvent.userChoice.catch(() => {});
+    installEvent = null; installBtn.hidden = true;
+  });
+  addEventListener("appinstalled", () => { installBtn.hidden = true; });
 })();
   </script>
 </body>
 </html>
 """
+
+
+# --------------------------------------------------------------------------- #
+# Installable app (PWA)
+# --------------------------------------------------------------------------- #
+# Shown only inside the installed app's window (which has no browser back
+# button, notably on iPhone): a small tab at the top that returns to the launcher.
+LAUNCHER_TAB = """<script data-launcher-tab>
+(() => {
+  const app = matchMedia("(display-mode: standalone)").matches || matchMedia("(display-mode: window-controls-overlay)").matches
+    || navigator.standalone === true;
+  if (!app) return;
+  const add = () => {
+    const a = document.createElement("a");
+    a.href = "../"; a.textContent = "\u2039 Apps"; a.title = "Back to all apps";
+    a.setAttribute("style", "position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:2147483647;"
+      + "padding:3px 12px 4px;border-radius:0 0 9px 9px;background:rgba(18,19,22,.78);color:#fff;opacity:.6;"
+      + "font:600 12px/1.4 system-ui,sans-serif;text-decoration:none;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)");
+    a.onmouseenter = () => { a.style.opacity = "1"; };
+    a.onmouseleave = () => { a.style.opacity = ".6"; };
+    document.body.appendChild(a);
+  };
+  document.readyState === "loading" ? addEventListener("DOMContentLoaded", add) : add();
+})();
+</script>"""
+
+
+def add_launcher_tab(app_dir: Path) -> None:
+    """Idempotently add the launcher tab to an app's index.html."""
+    index = app_dir / "index.html"
+    if not index.is_file():
+        return
+    text = index.read_text(encoding="utf-8", errors="surrogateescape")
+    if "data-launcher-tab" in text:
+        return
+    new, n = re.subn(r"(</body\s*>)", lambda m: LAUNCHER_TAB + "\n" + m.group(1), text, count=1, flags=re.I)
+    index.write_text(new if n else text + "\n" + LAUNCHER_TAB, encoding="utf-8", errors="surrogateescape")
+
+
+def write_pwa_files(out: Path, apps: list[App], title: str) -> None:
+    manifest = {
+        "id": "./",
+        "name": title,
+        "short_name": "ArtCraft",
+        "description": "Web builds of the ArtCraft apps, running entirely in your browser.",
+        "start_url": "./",
+        "scope": "./",
+        "display": "standalone",
+        "background_color": "#111214",
+        "theme_color": "#1e2327",
+        "icons": [
+            {"src": "assets/pwa/icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "assets/pwa/icon-512.png", "sizes": "512x512", "type": "image/png"},
+            {"src": "assets/pwa/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            {"src": "assets/pwa/icon.svg", "sizes": "any", "type": "image/svg+xml"},
+        ],
+        # Right-click / long-press the installed icon to jump straight into an app.
+        "shortcuts": [
+            {"name": a.name, "url": a.path, **({"icons": [{"src": a.icon, "sizes": "any"}]} if a.icon else {})}
+            for a in apps[:10]
+        ],
+    }
+    (out / "manifest.webmanifest").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    precache = ["./", "apps.json", "manifest.webmanifest"] + sorted(
+        p.relative_to(out).as_posix() for p in (out / "assets").rglob("*") if p.is_file())
+    build = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    sw = (Path(__file__).parent / "pwa" / "sw.js").read_text(encoding="utf-8")
+    sw = sw.replace("__BUILD__", build).replace("__PRECACHE__", json.dumps(precache))
+    (out / "sw.js").write_text(sw, encoding="utf-8")
 
 
 def render_index(apps: list[App], title: str) -> str:
@@ -1175,12 +1279,16 @@ def main() -> int:
             log(f"- removing {d.name}/ (no longer published)")
             shutil.rmtree(d)
 
-    fonts_src = ROOT / "assets" / "fonts"
-    if fonts_src.is_dir():
-        shutil.copytree(fonts_src, out / "assets" / "fonts", dirs_exist_ok=True)
+    for sub in ("fonts", "pwa"):
+        src = ROOT / "assets" / sub
+        if src.is_dir():
+            shutil.copytree(src, out / "assets" / sub, dirs_exist_ok=True)
 
     ordered = sorted(apps.values(), key=lambda a: (a.order, a.name.lower()))
+    for a in ordered:
+        add_launcher_tab(out / a.id)
     (out / "index.html").write_text(render_index(ordered, args.title), encoding="utf-8")
+    write_pwa_files(out, ordered, args.title)
     (out / "apps.json").write_text(json.dumps({
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "apps": [{k: getattr(a, k) for k in ("id", "name", "version", "tag", "published_at", "repo",
@@ -1193,9 +1301,17 @@ def main() -> int:
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file() and not p.name.startswith("."))
     log(f"\nBuilt {len(ordered)} app(s) into {out}/ ({total / 1e6:.0f} MB)")
     if total > args.max_mb * 1e6:
+        report = size_report(out, ordered, total, int(args.max_mb * 1e6))
         log(f"error: the site is {total / 1e6:.0f} MB, over the {args.max_mb} MB limit "
-            "(GitHub Pages sites may be no larger than 1 GB). Leave apps out with --exclude "
-            "(or the EXCLUDE_APPS variable); not deploying.")
+            "(GitHub Pages sites may be no larger than 1 GB); not deploying.\n")
+        log(report)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::error title=Site too large::{total / 1e6:.0f} MB is over the {args.max_mb} MB limit. "
+                  "See the run summary for app sizes.", flush=True)
+            if os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                    fh.write(f"### Not deployed: site is {total / 1e6:.0f} MB, over the {args.max_mb} MB limit\n\n"
+                             f"```\n{report}\n```\n")
         return 2
     if total > 0.9 * args.max_mb * 1e6:
         log(f"warning: {total / 1e6:.0f} MB is close to the {args.max_mb} MB limit")
@@ -1206,6 +1322,40 @@ def main() -> int:
             "\n  ".join(f"{x['repo']}: {x['reason']}" for x in SKIPPED))
     write_actions_summary(ordered, failures, total)
     return 1 if failures and not ordered else 0
+
+
+def dir_size(path: Path) -> int:
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file() and not p.name.startswith("."))
+
+
+def size_report(out: Path, apps: list[App], total: int, limit: int) -> str:
+    """Every app's size, largest first, plus the fewest apps to leave out to fit."""
+    rows = [(a.name, a.id, dir_size(out / a.id)) for a in apps]
+    shared = total - sum(r[2] for r in rows)
+    rows.sort(key=lambda r: r[2], reverse=True)
+    shared_label = "Shared (launcher, icons, screenshots)"
+    w = max([len(r[0]) for r in rows] + [len(shared_label)])
+    lines = ["App sizes, largest first:", ""]
+    lines += [f"  {name:<{w}}  {size / 1e6:7.1f} MB  {100 * size / total:5.1f}%   (id: {app_id})"
+              for name, app_id, size in rows]
+    lines += [f"  {shared_label:<{w}}  {shared / 1e6:7.1f} MB  {100 * shared / total:5.1f}%",
+              f"  {'Total':<{w}}  {total / 1e6:7.1f} MB  (limit {limit / 1e6:.0f} MB, "
+              f"{(total - limit) / 1e6:.1f} MB over)", ""]
+    over = total - limit
+    # The smallest single app that fixes it on its own, else the largest ones until it fits.
+    single = [r for r in rows if r[2] >= over]
+    pick = [min(single, key=lambda r: r[2])] if single else []
+    if not pick:
+        freed = 0
+        for r in rows:
+            pick.append(r); freed += r[2]
+            if freed >= over:
+                break
+    after = total - sum(r[2] for r in pick)
+    ids = " ".join(r[1] for r in pick)
+    lines += [f"Leaving out {', '.join(r[0] for r in pick)} would bring the site to {after / 1e6:.0f} MB.",
+              f"Add to the EXCLUDE_APPS variable: {ids}   (or: --exclude {ids})"]
+    return "\n".join(lines)
 
 
 def write_actions_summary(apps: list[App], failures: list[str], total: int) -> None:
