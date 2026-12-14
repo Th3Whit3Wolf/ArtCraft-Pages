@@ -14,7 +14,6 @@ on:
     paths:
       - "scripts/**"
       - ".github/workflows/pages.yml"
-      - "extra-apps.json"
 
 permissions:
   contents: read
@@ -43,15 +42,61 @@ jobs:
           key: artcraft-site-${{ github.run_id }}
           restore-keys: artcraft-site-
 
+      # Gives the site's base path (e.g. /ArtCraft-Pages), needed by apps built from source.
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      # --- Typst editor (Mapaor/typst-online-editor), built from source -----
+      - name: Find latest Typst editor commit
+        id: typst
+        run: echo "sha=$(git ls-remote https://github.com/Mapaor/typst-online-editor HEAD | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Typst editor build
+        id: typst-cache
+        uses: actions/cache@v4
+        with:
+          path: build/typst-editor
+          key: typst-editor-${{ steps.typst.outputs.sha }}-${{ hashFiles('scripts/build_typst_editor.sh') }}-${{ steps.pages.outputs.base_path }}
+
+      - name: Build Typst editor
+        if: steps.typst-cache.outputs.cache-hit != 'true'
+        continue-on-error: true   # a broken upstream build shouldn't block the other apps
+        run: |
+          bash scripts/build_typst_editor.sh "${{ steps.pages.outputs.base_path }}/typst" \
+            build/typst-editor "${{ steps.typst.outputs.sha }}"
+
+      # --- Wanim playground (Acfboy/Wanim), built from source --------------
+      - name: Find latest Wanim commit
+        id: wanim
+        run: echo "sha=$(git ls-remote https://github.com/Acfboy/Wanim HEAD | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Wanim build
+        id: wanim-cache
+        uses: actions/cache@v4
+        with:
+          path: build/wanim
+          key: wanim-${{ steps.wanim.outputs.sha }}-${{ hashFiles('scripts/build_wanim.sh') }}
+
+      - name: Build Wanim
+        if: steps.wanim-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: bash scripts/build_wanim.sh build/wanim "${{ steps.wanim.outputs.sha }}"
+
       - name: Build site
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # SolidCraft (~218 MB) is left out to stay under GitHub Pages' 1 GB limit.
+          # To leave out more apps, set the EXCLUDE_APPS repository variable
+          # (Settings > Secrets and variables > Actions > Variables), e.g. "lightcraft".
           python scripts/build_site.py --org storytold --out site \
-            ${{ inputs.prereleases && '--prereleases' || '' }}
+            ${{ inputs.prereleases && '--prereleases' || '' }} \
+            --exclude solidcraft ${{ vars.EXCLUDE_APPS }}
           du -sh site
-
-      - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v4
         with:
