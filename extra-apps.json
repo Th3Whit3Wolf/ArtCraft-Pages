@@ -2,6 +2,7 @@
   "apps": [
     {
       "id": "blender",
+      "enabled": false,
       "name": "Blender",
       "tagline": "3D modeling, animation and rendering, compiled to WebAssembly",
       "repo": "heyputer/blender-wasm",
@@ -17,6 +18,44 @@
       "strip_scripts": [
         "plausible.io"
       ]
+    },
+    {
+      "id": "typst",
+      "name": "Typst Editor",
+      "tagline": "Write Typst and export PDFs, compiled in your browser",
+      "repo": "Mapaor/typst-online-editor",
+      "publisher": "Mapaor",
+      "color": "#239dad",
+      "ink_light": "#1a7884",
+      "ink_dark": "#4fc6d4",
+      "source": "local",
+      "path": "build/typst-editor"
+    },
+    {
+      "id": "cyberchef",
+      "name": "CyberChef",
+      "tagline": "Encoding, encryption, compression and data analysis: the Cyber Swiss Army Knife",
+      "repo": "gchq/CyberChef",
+      "publisher": "GCHQ",
+      "color": "#4a8f4a",
+      "ink_light": "#2f6e2f",
+      "ink_dark": "#7cc47c",
+      "asset_patterns": [
+        "^CyberChef_[\\w.-]+\\.zip$"
+      ],
+      "entry_html": "^CyberChef_v[\\d.]+\\.html$"
+    },
+    {
+      "id": "wanim",
+      "name": "Wanim",
+      "tagline": "Manim (3Blue1Brown's animation engine) Python, running in your browser",
+      "repo": "Acfboy/Wanim",
+      "publisher": "Acfboy",
+      "color": "#3a8fd6",
+      "ink_light": "#1f6fb3",
+      "ink_dark": "#6db5f0",
+      "source": "local",
+      "path": "build/wanim"
     }
   ]
 }
