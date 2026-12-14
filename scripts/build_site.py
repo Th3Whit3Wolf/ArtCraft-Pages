@@ -42,11 +42,21 @@ ROOT = Path(__file__).resolve().parent.parent
 # Names, taglines, brand colours and repos of every Craft app, as ArtCraft
 # Launcher shows them (vendored from storytold/craft-launcher by the
 # artcraft-web-launcher project). Optional: without it, names come from repos.
+# The official lineup: what getartcraft.com/apps and ArtCraft Launcher show (names,
+# taglines, colours, order, screenshots). Fetched at build time; if unreachable,
+# the copy vendored by artcraft-web-launcher is used instead.
+OFFICIAL_CATALOG_URL = "https://getartcraft.com/launcher-catalog.toml"
 DEFAULT_CATALOG_URL = (
     "https://raw.githubusercontent.com/AurelioB/artcraft-web-launcher/main/"
     "host/assets/vendor/craft-launcher/catalog.json"
 )
 ICON_URL = "https://getartcraft.com/images/apps/{id}/icon.webp"
+# Screenshots shown on each app's page in ArtCraft Launcher (1200x750 JPEGs).
+# Licensing per picture: github.com/storytold/craft-launcher-assets/blob/v1/ATTRIBUTION.md
+SHOT_URLS = (
+    "https://raw.githubusercontent.com/storytold/craft-launcher-assets/v1/{id}/{key}.jpg",
+    "https://getartcraft.com/launcher-screenshots/v1/{id}/{key}.jpg",
+)
 
 # "<id>-web-<version>.zip", e.g. vectorcraft-web-0.24.1.zip
 WEB_ASSET_RE = re.compile(r"^(?P<id>[A-Za-z0-9._-]+?)-web-v?(?P<version>\d[\w.+-]*)\.zip$", re.I)
@@ -60,6 +70,7 @@ PRECOMPRESSED = (".gz", ".br")
 
 TEXT_EXTS = {".html", ".htm", ".js", ".mjs", ".css", ".json", ".webmanifest"}
 STAMP = ".artcraft-build.json"
+SKIPPED: list[dict] = []   # repos with releases but no web build, for the end-of-build summary
 # Bump when unpacking/patching changes, so cached apps are re-processed.
 BUILDER_VERSION = 3
 
@@ -119,20 +130,55 @@ def gh_paginate(url: str, token: str | None):
 # --------------------------------------------------------------------------- #
 # Catalogue
 # --------------------------------------------------------------------------- #
-def load_catalog(source: str | None) -> list[dict]:
-    if not source:
-        return []
-    try:
-        if re.match(r"https?://", source):
-            raw, _ = http_get(source, timeout=30)
-        else:
-            raw = Path(source).read_bytes()
-        apps = json.loads(raw).get("apps", [])
-        log(f"Catalogue: {len(apps)} apps")
-        return apps
-    except Exception as e:  # metadata is a nice-to-have
-        log(f"warning: could not load catalogue ({e}); using repo names and descriptions")
-        return []
+def _hex(v) -> str:
+    if isinstance(v, (list, tuple)) and len(v) == 3:
+        return "#{:02x}{:02x}{:02x}".format(*(int(c) for c in v))
+    return v if isinstance(v, str) else ""
+
+
+def normalize_catalog_entry(e: dict, org: str) -> dict:
+    """Map an official launcher-catalog.toml row (or the vendored JSON) to one shape."""
+    repo = e.get("repository") or e.get("repo") or ""
+    if repo and "/" not in repo:
+        repo = f"{org}/{repo}"
+    details = e.get("details") or {}
+    return {
+        "id": e.get("id", ""),
+        "name": e.get("name", ""),
+        "tagline": e.get("tagline", ""),
+        "color": _hex(e.get("color")),
+        "ink_light": _hex(e.get("ink_light")),
+        "ink_dark": _hex(e.get("ink_dark")),
+        "repository": repo,
+        "former_ids": list(e.get("former_ids") or []),
+        "website": e.get("website") or e.get("site") or "",
+        "kind": e.get("kind") or "official",
+        "publisher": e.get("publisher", ""),
+        "shots": [s.get("key") for s in (details.get("shots") or e.get("shots") or [])
+                  if isinstance(s, dict) and s.get("key")],
+    }
+
+
+def load_catalog(sources: list[str], org: str) -> list[dict]:
+    """First catalogue that loads wins: TOML (official) or JSON (vendored copy)."""
+    import tomllib
+    for source in sources:
+        if not source:
+            continue
+        try:
+            if re.match(r"https?://", source):
+                raw, _ = http_get(source, timeout=30, retries=2)
+            else:
+                raw = Path(source).read_bytes()
+            doc = tomllib.loads(raw.decode("utf-8")) if source.endswith(".toml") else json.loads(raw)
+            apps = [normalize_catalog_entry(e, org) for e in doc.get("apps", []) if isinstance(e, dict) and e.get("id")]
+            if apps:
+                log(f"Catalogue: {len(apps)} apps from {source}")
+                return apps
+        except Exception as e:  # metadata is a nice-to-have
+            log(f"warning: could not load catalogue {source} ({e})")
+    log("warning: no catalogue; using repo names and descriptions")
+    return []
 
 
 # --------------------------------------------------------------------------- #
@@ -166,6 +212,8 @@ class App:
     isolate: bool = False                 # needs cross-origin isolation (SharedArrayBuffer)
     strip_scripts: tuple = ()             # remove <script src> tags whose URL contains these
     entry: str = ""                       # regex for the page to serve as index.html, if not index.html
+    shot_keys: tuple = ()                 # screenshot keys from the catalogue
+    shot: str = ""                        # site path of the downloaded screenshot
 
 
 def pretty_name(slug: str) -> str:
@@ -184,49 +232,86 @@ def color_for(name: str) -> str:
     return "#{:02x}{:02x}{:02x}".format(int(r * 255), int(g * 255), int(b * 255))
 
 
+def iter_releases(full_name: str, token: str | None, prereleases: bool, scan: int):
+    """Releases newest-first, starting with GitHub's "latest" (newest stable)
+    release. Repos that publish a nightly pre-release every day push their
+    stable releases far down the list, so a fixed short window misses them."""
+    seen = set()
+    if not prereleases:
+        try:
+            latest, _ = gh_json(f"{API}/repos/{full_name}/releases/latest", token)
+            seen.add(latest.get("id"))
+            yield latest
+        except urllib.error.HTTPError as e:
+            if e.code != 404:  # 404 = no stable release yet
+                raise
+    url, count = f"{API}/repos/{full_name}/releases?per_page=30", 0
+    while url and count < scan:
+        page, url = gh_json(url, token)
+        for rel in page:
+            count += 1
+            if rel.get("id") not in seen:
+                yield rel
+            if count >= scan:
+                break
+
+
 def find_web_release(full_name: str, repo: dict, catalog: dict, token: str | None,
                      prereleases: bool, scan: int) -> App | None:
+    seen = 0
     try:
-        releases, _ = gh_json(f"{API}/repos/{full_name}/releases?per_page={scan}", token)
+        for rel in iter_releases(full_name, token, prereleases, scan):
+            seen += 1
+            if rel.get("draft") or (rel.get("prerelease") and not prereleases):
+                continue
+            app = web_app_from_release(rel, full_name, repo, catalog)
+            if app:
+                return app
     except urllib.error.HTTPError as e:
         log(f"  ! {full_name}: could not list releases ({e.code})")
+        SKIPPED.append({"repo": full_name, "reason": f"GitHub API error {e.code} listing releases"})
         return None
+    if seen:
+        kind = "release" if prereleases else "stable release"
+        SKIPPED.append({"repo": full_name, "reason": f"no <id>-web-<version>.zip in the latest {kind} "
+                                                     f"or the {min(seen, scan)} most recent releases"})
+    return None
 
-    for rel in releases:
-        if rel.get("draft") or (rel.get("prerelease") and not prereleases):
+
+def web_app_from_release(rel: dict, full_name: str, repo: dict, catalog: dict) -> App | None:
+    for asset in rel.get("assets", []):
+        m = WEB_ASSET_RE.match(asset["name"])
+        if not m:
             continue
-        for asset in rel.get("assets", []):
-            m = WEB_ASSET_RE.match(asset["name"])
-            if not m:
-                continue
-            asset_id = m.group("id").lower()
-            entry = catalog.get(asset_id) or catalog.get(repo["name"].lower()) or {}
-            app_id = entry.get("id", asset_id)
-            name = entry.get("name") or pretty_name(app_id)
-            color = entry.get("color") or color_for(name)
-            return App(
-                id=app_id,
-                name=name,
-                tagline=entry.get("tagline") or (repo.get("description") or "").strip(),
-                version=m.group("version"),
-                tag=rel["tag_name"],
-                published_at=rel.get("published_at") or "",
-                release_url=rel["html_url"],
-                repo=full_name,
-                repo_url=repo["html_url"],
-                website=entry.get("website") or "",
-                color=color,
-                ink_light=entry.get("ink_light") or color,
-                ink_dark=entry.get("ink_dark") or color,
-                publisher=entry.get("publisher") or "",
-                official=entry.get("kind", "official") == "official",
-                order=entry.get("_order", 10_000),
-                prerelease=bool(rel.get("prerelease")),
-                asset_name=asset["name"],
-                asset_url=asset["url"],
-                asset_size=asset.get("size") or 0,
-                asset_digest=asset.get("digest") or "",
-            )
+        asset_id = m.group("id").lower()
+        entry = catalog.get(asset_id) or catalog.get(repo["name"].lower()) or {}
+        app_id = entry.get("id", asset_id)
+        name = entry.get("name") or pretty_name(app_id)
+        color = entry.get("color") or color_for(name)
+        return App(
+            id=app_id,
+            name=name,
+            tagline=entry.get("tagline") or (repo.get("description") or "").strip(),
+            version=m.group("version"),
+            tag=rel["tag_name"],
+            published_at=rel.get("published_at") or "",
+            release_url=rel["html_url"],
+            repo=full_name,
+            repo_url=repo["html_url"],
+            website=entry.get("website") or "",
+            color=color,
+            ink_light=entry.get("ink_light") or color,
+            ink_dark=entry.get("ink_dark") or color,
+            publisher=entry.get("publisher") or "",
+            official=entry.get("kind", "official") == "official",
+            order=entry.get("_order", 10_000),
+            prerelease=bool(rel.get("prerelease")),
+            asset_name=asset["name"],
+            asset_url=asset["url"],
+            asset_size=asset.get("size") or 0,
+            asset_digest=asset.get("digest") or "",
+            shot_keys=tuple(entry.get("shots") or ()),
+        )
     return None
 
 
@@ -522,10 +607,9 @@ def natural_key(s: str):
 def find_extra_release(spec: dict, token: str | None, prereleases: bool, scan: int) -> App | None:
     full = spec["repo"]
     repo, _ = gh_json(f"{API}/repos/{full}", token)
-    releases, _ = gh_json(f"{API}/repos/{full}/releases?per_page={scan}", token)
     patterns = [re.compile(p, re.I) for p in spec.get("asset_patterns") or [spec["asset_pattern"]]]
     allow_pre = spec.get("prereleases", prereleases)
-    for rel in releases:  # newest first
+    for rel in iter_releases(full, token, allow_pre, scan):  # newest first
         if rel.get("draft") or (rel.get("prerelease") and not allow_pre):
             continue
         for pat in patterns:  # patterns in order of preference
@@ -658,6 +742,30 @@ def install_app(app: App, out: Path, token: str | None, fix_paths: bool) -> None
     stamp.write_text(json.dumps({"asset_name": app.asset_name, "builder": BUILDER_VERSION}))
 
 
+def fetch_shot(app: App, out: Path, refresh: bool) -> None:
+    """Download the app's first launcher screenshot into assets/shots/."""
+    if not app.shot_keys:
+        return
+    key = app.shot_keys[0]
+    shots = out / "assets" / "shots"
+    shots.mkdir(parents=True, exist_ok=True)
+    target = shots / f"{app.id}-{re.sub(r'[^a-z0-9-]', '', key.lower())}.jpg"
+    if target.is_file() and not refresh:
+        app.shot = f"assets/shots/{target.name}"
+        return
+    for tmpl in SHOT_URLS:
+        try:
+            data, _ = http_get(tmpl.format(id=app.id, key=key), timeout=30, retries=2)
+        except Exception:
+            continue
+        if data[:3] == b"\xff\xd8\xff" and len(data) <= 2 << 20:  # a JPEG, within the launcher's own cap
+            for old in shots.glob(f"{app.id}-*.jpg"):
+                old.unlink()
+            target.write_bytes(data)
+            app.shot = f"assets/shots/{target.name}"
+            return
+
+
 def fetch_icon(app: App, out: Path, refresh: bool) -> None:
     icons = out / "assets" / "icons"
     icons.mkdir(parents=True, exist_ok=True)
@@ -696,10 +804,10 @@ PAGE = r"""<!doctype html>
   <style>
 @font-face{font-family:Archivo;src:url("assets/fonts/archivo-latin.woff2") format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
 @font-face{font-family:"Geist Mono";src:url("assets/fonts/geist-mono-latin.woff2") format("woff2");font-weight:100 900;font-display:swap}
-:root{--bg:#f2f1ee;--sunken:#e9e8e4;--ink:#101014;--muted:#656562;--faint:#797975;--line:#cfcec9;
+:root{--bg:#f2f1ee;--panel:#fbfbf9;--sunken:#e9e8e4;--ink:#101014;--muted:#656562;--faint:#797975;--line:#cfcec9;
   --sans:Archivo,system-ui,sans-serif;--mono:"Geist Mono",ui-monospace,"DejaVu Sans Mono",monospace;color-scheme:light}
-:root[data-theme=dark]{--bg:#111214;--sunken:#08090a;--ink:#f4f3f0;--muted:#a4a5a3;--faint:#959694;--line:#343538;color-scheme:dark}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#111214;--sunken:#08090a;--ink:#f4f3f0;--muted:#a4a5a3;--faint:#959694;--line:#343538;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#111214;--panel:#17181b;--sunken:#08090a;--ink:#f4f3f0;--muted:#a4a5a3;--faint:#959694;--line:#343538;color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#111214;--panel:#17181b;--sunken:#08090a;--ink:#f4f3f0;--muted:#a4a5a3;--faint:#959694;--line:#343538;color-scheme:dark}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
 a{color:inherit}a:hover{text-decoration:underline}
@@ -725,8 +833,47 @@ button,select{cursor:pointer}
 #sort{padding:8px 10px;background:var(--bg)}
 #search{padding:8px 12px;width:210px;background:var(--sunken)}
 #apps{margin:18px 0 30px}
-.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+/* lineup tiles: picture on top, lift + app-coloured edge and glow on hover */
+.tile{--app:#808080;position:relative;display:flex;flex-direction:column;min-width:0;background:var(--panel);
+  border:1px solid var(--line);border-radius:14px;overflow:hidden;isolation:isolate}
+.tile-link{position:absolute;inset:0;z-index:1;border-radius:inherit}
+.tile-link:focus-visible{outline:2px solid var(--app-ink);outline-offset:-2px}
+.media{position:relative;aspect-ratio:8/5;overflow:hidden;border-bottom:1px solid var(--line);
+  background:radial-gradient(120% 90% at 20% 10%,color-mix(in srgb,var(--app) 70%,#fff 30%),var(--app) 45%,color-mix(in srgb,var(--app) 55%,#000 45%))}
+.shot{display:block;width:100%;height:100%;object-fit:cover;object-position:top left}
+.media::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(180deg,transparent 55%,color-mix(in srgb,var(--panel) 35%,transparent))}
+.art{position:absolute;inset:0;display:grid;place-items:center}
+.art img,.art span{width:38%;max-width:150px;aspect-ratio:1;border-radius:22%;object-fit:cover;
+  box-shadow:0 18px 36px -12px rgba(0,0,0,.45)}
+.art span{display:grid;place-items:center;background:var(--panel);color:var(--app-ink);font-size:56px;font-weight:700}
+.media .number{position:absolute;top:12px;left:12px;z-index:2;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+.tile-body{display:flex;flex-direction:column;flex:1;gap:4px;padding:16px 18px 16px}
+.tile-title{display:flex;align-items:center;gap:12px;min-width:0}
+.badge{flex:none;width:40px;height:40px;border-radius:10px;object-fit:cover;margin-top:-34px;
+  border:3px solid var(--panel);background:var(--panel);box-shadow:0 6px 14px -6px rgba(0,0,0,.4);position:relative;z-index:2}
+.badge.monogram{display:grid;place-items:center;font-size:20px}
+.tile .name{font-size:21px}
+.tile .tagline{margin:4px 0 0}
+.tile .version{margin:10px 0 12px}
+.tile-foot{display:flex;align-items:center;gap:14px;margin-top:auto;padding-top:12px;border-top:1px solid var(--line)}
+.open-cue{font:700 11px var(--mono);letter-spacing:.15em;text-transform:uppercase;color:var(--app-ink)}
+.open-cue::after{content:" →";display:inline-block}
+.tile-foot .links{margin-left:auto;position:relative;z-index:2}
+@media (prefers-reduced-motion:no-preference){
+  .tile{transition:transform .28s cubic-bezier(.2,.8,.2,1),box-shadow .28s,border-color .28s}
+  .shot,.art img,.art span{transition:transform .5s cubic-bezier(.2,.8,.2,1)}
+  .open-cue::after{transition:transform .25s}
+  .tile:hover,.tile:focus-within{transform:translateY(-5px)}
+  .tile:hover .shot{transform:scale(1.05)}
+  .tile:hover .art img,.tile:hover .art span{transform:scale(1.08) rotate(-3deg)}
+  .tile:hover .open-cue::after{transform:translateX(4px)}
+}
+.tile:hover,.tile:focus-within{border-color:color-mix(in srgb,var(--app) 70%,var(--line));
+  box-shadow:0 22px 44px -22px color-mix(in srgb,var(--app) 75%,transparent),0 0 0 1px color-mix(in srgb,var(--app) 45%,transparent)}
 @media (max-width:1100px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:700px){.grid{gap:14px}}
 @media (max-width:700px){.grid{grid-template-columns:1fr}.suite{display:none}.wrap{padding:0 16px}.topbar{flex-wrap:wrap;padding:8px 16px}.brand{border:0;min-height:0;font-size:19px}.search-sort{width:100%}.search-sort label:last-child{flex:1}#search{width:100%}.card-body{min-height:0}.version{margin-bottom:18px}}
 .card{--app:#808080;display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
 .tint{--app-ink:var(--app-light)}
@@ -762,7 +909,7 @@ td.num{width:1%}td.links-cell .links{gap:10px}
 .empty{color:var(--muted);padding:40px 0}
 .footer{border-top:1px solid var(--line);padding:22px 28px 40px;color:var(--muted);font-size:13px}
 .footer p{margin:0 0 6px}
-@media (prefers-reduced-motion:no-preference){.card{transition:background .15s}.card:hover{background:color-mix(in srgb,var(--app) 5%,transparent)}}
+
   </style>
 </head>
 <body>
@@ -792,7 +939,7 @@ td.num{width:1%}td.links-cell .links{gap:10px}
   <footer class="footer">
     <p class="hud faint">Built __BUILT__ · <a href="apps.json">apps.json</a></p>
     <p>Each app runs entirely in your browser. Documents and libraries stay in this browser for this site; export or back them up from inside each app.</p>
-    <p class="faint">Craft apps and logos by <a href="https://getartcraft.com/apps" rel="noopener">ArtCraft</a> (Apache-2.0 / MIT); other apps by their authors, linked on each card. Layout after <a href="https://github.com/AurelioB/artcraft-web-launcher" rel="noopener">ArtCraft Web Launcher</a>. Fonts: Archivo and Geist Mono (SIL OFL).</p>
+    <p class="faint">Craft apps and logos by <a href="https://getartcraft.com/apps" rel="noopener">ArtCraft</a> (Apache-2.0 / MIT); other apps by their authors, linked on each card. Screenshots from <a href="https://github.com/storytold/craft-launcher-assets/blob/v1/ATTRIBUTION.md" rel="noopener">ArtCraft Launcher</a> (licenses per picture). Fonts: Archivo and Geist Mono (SIL OFL).</p>
   </footer>
   <script id="data" type="application/json">__DATA__</script>
   <script>
@@ -813,18 +960,25 @@ td.num{width:1%}td.links-cell .links{gap:10px}
   const pre = (a) => a.prerelease ? `<span class="pill">pre-release</span>` : "";
   const byline = (a) => !a.official && a.publisher ? `<p class="byline">by ${esc(a.publisher)}</p>` : "";
 
+  const media = (a) => a.shot
+    ? `<img class="shot" src="${esc(a.shot)}" alt="" loading="lazy" width="1200" height="750">`
+    : `<div class="art">${a.icon
+        ? `<img src="${esc(a.icon)}" alt="" loading="lazy" onerror="this.outerHTML='<span aria-hidden=&quot;true&quot;>${esc(a.name[0])}</span>'">`
+        : `<span aria-hidden="true">${esc(a.name[0])}</span>`}</div>`;
+  const badge = (a) => a.icon
+    ? `<img class="badge" src="${esc(a.icon)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;badge monogram&quot; aria-hidden=&quot;true&quot;>${esc(a.name[0])}</span>'">`
+    : `<span class="badge monogram" aria-hidden="true">${esc(a.name[0])}</span>`;
   const card = (a) => `
-    <article class="card tint" style="${vars(a)}">
-      <div class="card-head"><span class="number">${a.num}</span>${links(a)}</div>
-      <div class="card-body">
-        <div class="identity">${logo(a)}<div>
-          <h2 class="name"><a href="${esc(a.path)}">${name(a)}</a>${pre(a)}</h2>
-          ${a.tagline ? `<p class="tagline">${esc(a.tagline)}</p>` : ""}${byline(a)}
-        </div></div>
+    <article class="tile tint" style="${vars(a)}">
+      <a class="tile-link" href="${esc(a.path)}"><span class="sr-only">Open ${esc(a.name)}</span></a>
+      <div class="media">${media(a)}<span class="number">${a.num}</span></div>
+      <div class="tile-body">
+        <div class="tile-title">${a.shot ? badge(a) : ""}<h2 class="name">${name(a)}${pre(a)}</h2></div>
+        ${a.tagline ? `<p class="tagline">${esc(a.tagline)}</p>` : ""}${byline(a)}
         <p class="version">Version ${esc(a.version)}${a.published_at ? " · " + date(a.published_at) : ""}</p>
-        <div class="actions">
-          <a class="open" href="${esc(a.path)}">Open</a>
-          <a class="more" href="${esc(a.release_url)}" rel="noopener" title="Release notes">Notes</a>
+        <div class="tile-foot">
+          <span class="open-cue" aria-hidden="true">Open</span>
+          <span class="links"><a href="${esc(a.release_url)}" rel="noopener">Notes</a>${a.website ? `<a href="${esc(a.website)}" rel="noopener">Website ↗</a>` : ""}<a href="${esc(a.repo_url)}" rel="noopener">GitHub ↗</a></span>
         </div>
       </div>
     </article>`;
@@ -882,7 +1036,7 @@ def render_index(apps: list[App], title: str) -> str:
     data = []
     for i, a in enumerate(apps):
         d = asdict(a)
-        for k in ("asset_url", "asset_digest", "order", "isolate", "strip_scripts"):
+        for k in ("asset_url", "asset_digest", "order", "isolate", "strip_scripts", "shot_keys", "entry"):
             d.pop(k)
         d["idx"] = i
         d["num"] = f"{i + 1:02d}"
@@ -903,8 +1057,9 @@ def main() -> int:
     ap.add_argument("--org", default=os.environ.get("ARTCRAFT_ORG", "storytold"))
     ap.add_argument("--out", default="site", type=Path)
     ap.add_argument("--title", default="ArtCraft Web Apps")
-    ap.add_argument("--catalog", default=DEFAULT_CATALOG_URL,
-                    help="catalogue URL or file for names/colours; '' to disable")
+    ap.add_argument("--catalog", default=f"{OFFICIAL_CATALOG_URL},{DEFAULT_CATALOG_URL}",
+                    help="comma-separated catalogue URLs/files for names, colours, order and "
+                         "screenshots; the first that loads wins ('' to disable)")
     ap.add_argument("--extra-repo", nargs="*", default=[], metavar="OWNER/REPO",
                     help="more repos to check (catalogue community apps are added automatically)")
     ap.add_argument("--extra-apps", default=str(ROOT / "extra-apps.json"),
@@ -912,7 +1067,8 @@ def main() -> int:
     ap.add_argument("--include", nargs="*", default=[], help="only these app ids or repo names")
     ap.add_argument("--exclude", nargs="*", default=[], help="skip these app ids or repo names")
     ap.add_argument("--prereleases", action="store_true", help="also consider pre-releases")
-    ap.add_argument("--scan", type=int, default=10, help="recent releases to scan per repo")
+    ap.add_argument("--scan", type=int, default=100,
+                    help="how many recent releases to look through per repo, after the latest stable one")
     ap.add_argument("--fix-paths", action="store_true", help="rewrite '/root' asset paths to './relative'")
     ap.add_argument("--refresh-icons", action="store_true")
     ap.add_argument("--max-mb", type=int, default=1000, help="fail if the site is larger (default 1000)")
@@ -931,7 +1087,7 @@ def main() -> int:
     # Catalogue lookup by id and former ids, remembering suite order.
     catalog: dict[str, dict] = {}
     cat_repos: list[str] = []
-    for i, entry in enumerate(load_catalog(args.catalog)):
+    for i, entry in enumerate(load_catalog(args.catalog.split(","), args.org)):
         entry["_order"] = i
         for key in [entry.get("id", "")] + list(entry.get("former_ids") or []):
             if key:
@@ -972,6 +1128,7 @@ def main() -> int:
         try:
             install_app(app, out, token, args.fix_paths)
             fetch_icon(app, out, args.refresh_icons)
+            fetch_shot(app, out, args.refresh_icons)
             apps[app.id] = app
         except Exception as e:  # one broken release shouldn't take down the site
             log(f"  ! failed: {e}")
@@ -1028,7 +1185,9 @@ def main() -> int:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "apps": [{k: getattr(a, k) for k in ("id", "name", "version", "tag", "published_at", "repo",
                                              "release_url", "asset_name", "asset_digest", "path")}
-                 for a in ordered]}, indent=2))
+                 for a in ordered],
+        "skipped": SKIPPED,
+        "failed": failures}, indent=2))
     (out / ".nojekyll").touch()
 
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file() and not p.name.startswith("."))
@@ -1042,7 +1201,34 @@ def main() -> int:
         log(f"warning: {total / 1e6:.0f} MB is close to the {args.max_mb} MB limit")
     if failures:
         log("Failures:\n  " + "\n  ".join(failures))
+    if SKIPPED:
+        log("Repos with releases but no web build:\n  " +
+            "\n  ".join(f"{x['repo']}: {x['reason']}" for x in SKIPPED))
+    write_actions_summary(ordered, failures, total)
     return 1 if failures and not ordered else 0
+
+
+def write_actions_summary(apps: list[App], failures: list[str], total: int) -> None:
+    """On GitHub Actions, list built/failed apps on the run's summary page and
+    flag failures as warnings so they show without opening the logs."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    for f in failures:
+        print(f"::warning title=App not published::{f}", flush=True)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    lines = [f"### Site build: {len(apps)} apps, {total / 1e6:.0f} MB", "",
+             "| App | Version | Source |", "| --- | --- | --- |"]
+    lines += [f"| {a.name} | {a.version} | [{a.repo}]({a.release_url}) |" for a in apps]
+    if failures:
+        lines += ["", "**Failed** (left out of this deploy):", ""] + [f"- {f}" for f in failures]
+    if SKIPPED:
+        lines += ["", "<details><summary>Repos with releases but no web build "
+                  f"({len(SKIPPED)})</summary>", ""]
+        lines += [f"- {x['repo']}: {x['reason']}" for x in SKIPPED] + ["", "</details>"]
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":
