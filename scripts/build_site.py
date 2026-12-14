@@ -581,7 +581,7 @@ def local_app(spec: dict) -> App | None:
         ink_light=spec.get("ink_light", color), ink_dark=spec.get("ink_dark", color),
         publisher=spec.get("publisher", repo.split("/")[0]), official=False,
         order=spec.get("order", 20_000), prerelease=False,
-        asset_name=f"{repo}@{commit}", asset_url=f"local:{src}", asset_size=0, asset_digest="",
+        asset_name=f"{repo}@{commit}+build.{meta.get('build', '')}", asset_url=f"local:{src}", asset_size=0, asset_digest="",
         isolate=bool(spec.get("cross_origin_isolation")),
         strip_scripts=tuple(spec.get("strip_scripts") or ()),
     )

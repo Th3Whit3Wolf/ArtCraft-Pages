@@ -20,6 +20,7 @@ REF="${3:-${TYPST_EDITOR_REF:-}}"
 REPO="https://github.com/Mapaor/typst-online-editor"
 BASE_PATH="/${BASE_PATH#/}"; BASE_PATH="${BASE_PATH%/}"
 
+BUILD_ID="$(sha256sum "${BASH_SOURCE[0]}" | cut -c1-12)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 git clone --quiet --filter=blob:none "$REPO" "$work/src"
@@ -95,6 +96,6 @@ mkdir -p "$OUT"
 cp -R "$work/src/out/." "$OUT/"
 VERSION="$(node -p "require('$work/src/package.json').version")"
 cat > "$OUT/.source.json" <<EOF
-{"repo": "Mapaor/typst-online-editor", "commit": "$SHA", "date": "$DATE", "version": "$VERSION", "base_path": "$BASE_PATH"}
+{"repo": "Mapaor/typst-online-editor", "commit": "$SHA", "date": "$DATE", "version": "$VERSION", "base_path": "$BASE_PATH", "build": "$BUILD_ID"}
 EOF
 echo "built into $OUT ($(du -sh "$OUT" | cut -f1))"

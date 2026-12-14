@@ -12,6 +12,7 @@ OUT="${1:?output directory}"
 REF="${2:-${WANIM_REF:-}}"
 REPO="https://github.com/Acfboy/Wanim"
 
+BUILD_ID="$(sha256sum "${BASH_SOURCE[0]}" | cut -c1-12)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 git clone --quiet --filter=blob:none "$REPO" "$work/src"
@@ -20,6 +21,33 @@ cd "$work/src"
 SHA="$(git rev-parse HEAD)"
 DATE="$(git log -1 --format=%cI)"
 echo "Wanim @ ${SHA:0:7} ($DATE)"
+
+# Firefox fix: after running the user's code in a sandbox iframe, Wanim reads
+# every property of that iframe's window to find the Scene classes. Browser
+# extensions can leave objects there that Firefox has since disposed, and
+# reading one throws "DeadObject", failing every run. Skip unreadable entries.
+python3 - py2js/src/browser.ts <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+old = """    const value = win[key];
+    if (injected[key] === value) continue;
+    if (isSceneSubclass(value)) found[key] = value as new (...a: Any[]) => Any;"""
+new = """    try {
+      const value = win[key];
+      if (injected[key] === value) continue;
+      if (isSceneSubclass(value)) found[key] = value as new (...a: Any[]) => Any;
+    } catch {
+      /* unreadable global (e.g. a Firefox "dead object" left by an extension) */
+    }"""
+if old in s:
+    open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+    print("patched discoverScenes for Firefox dead objects")
+elif "dead object" in s or "try {\n      const value = win[key];" in s:
+    print("discoverScenes already guarded upstream")
+else:
+    sys.exit("Wanim changed upstream: discoverScenes not found; check the Firefox patch in build_wanim.sh")
+PY
 
 command -v pnpm >/dev/null || npm install -g pnpm@10 --silent
 pnpm install --frozen-lockfile --reporter=silent
@@ -54,6 +82,6 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 cp -R "$site/." "$OUT/"
 cat > "$OUT/.source.json" <<EOF
-{"repo": "Acfboy/Wanim", "commit": "$SHA", "date": "$DATE", "version": "${SHA:0:7}"}
+{"repo": "Acfboy/Wanim", "commit": "$SHA", "date": "$DATE", "version": "${SHA:0:7}", "build": "$BUILD_ID"}
 EOF
 echo "built into $OUT ($(du -sh "$OUT" | cut -f1))"
