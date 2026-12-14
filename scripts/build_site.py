@@ -165,6 +165,7 @@ class App:
     icon: str = ""
     isolate: bool = False                 # needs cross-origin isolation (SharedArrayBuffer)
     strip_scripts: tuple = ()             # remove <script src> tags whose URL contains these
+    entry: str = ""                       # regex for the page to serve as index.html, if not index.html
 
 
 def pretty_name(slug: str) -> str:
@@ -277,6 +278,16 @@ def safe_extract(data: bytes, dest: Path, name: str = ".zip") -> None:
                 shutil.copyfileobj(src, out)
 
 
+def use_entry_page(app_dir: Path, pattern: str) -> None:
+    """Serve the page matching `pattern` (e.g. CyberChef_v11.5.0.html) as index.html."""
+    rx = re.compile(pattern, re.I)
+    hits = sorted((p for p in app_dir.rglob("*") if p.is_file() and rx.search(p.name)),
+                  key=lambda p: len(p.relative_to(app_dir).parts))
+    if not hits:
+        raise FileNotFoundError(f"no file matching {pattern!r} to use as index.html")
+    hits[0].replace(hits[0].with_name("index.html"))
+
+
 def hoist_app_root(app_dir: Path) -> None:
     """Upstream zips hold one top-level folder; move the folder holding the
     shallowest index.html up so the app lives directly in app_dir."""
@@ -317,6 +328,21 @@ def set_title(text: str, title: str) -> str:
         return new
     new, n = re.subn(r"(<head\b[^>]*>)", rf"\1\n    <title>{esc}</title>", text, count=1, flags=re.I)
     return new if n else f"<title>{esc}</title>\n{text}"
+
+
+def set_framework_title(app_dir: Path, old: str, new: str) -> None:
+    """Next.js sets document.title again after load from its RSC payload
+    (inline in index.html and in the root *.txt files), so change it there too."""
+    jold, jnew = json.dumps(old), json.dumps(new)
+    pairs = [(f'"title","0",{{"children":{jold}}}', f'"title","0",{{"children":{jnew}}}')]
+    pairs.append(tuple(json.dumps(a)[1:-1] for a in pairs[0]))  # escaped form inside <script> strings
+    for f in [app_dir / "index.html", *app_dir.glob("*.txt")]:
+        text = f.read_text(encoding="utf-8", errors="surrogateescape")
+        new_text = text
+        for a, b in pairs:
+            new_text = new_text.replace(a, b)
+        if new_text != text:
+            f.write_text(new_text, encoding="utf-8", errors="surrogateescape")
 
 
 def relativize_root_paths(app_dir: Path) -> int:
@@ -524,19 +550,56 @@ def find_extra_release(spec: dict, token: str | None, prereleases: bool, scan: i
                 asset_digest=asset.get("digest") or "",
                 isolate=bool(spec.get("cross_origin_isolation")),
                 strip_scripts=tuple(spec.get("strip_scripts") or ()),
+                entry=spec.get("entry_html", ""),
             )
     return None
+
+
+def local_app(spec: dict) -> App | None:
+    """An app built earlier in the workflow (e.g. by build_typst_editor.sh)
+    into spec["path"], described by the .source.json written next to it."""
+    src = Path(spec["path"])
+    if not src.is_absolute():
+        src = ROOT / src
+    meta_file = src / ".source.json"
+    if not (src / "index.html").is_file() or not meta_file.is_file():
+        log(f"  ! {spec['id']}: no build in {spec['path']} (did its build step run?), skipping")
+        return None
+    meta = json.loads(meta_file.read_text())
+    base = meta.get("base_path", "")
+    if base and not base.rstrip("/").endswith("/" + spec["id"]):
+        log(f"  ! warning: {spec['id']} was built for {base}, but will be served from …/{spec['id']}/")
+    repo = meta.get("repo") or spec["repo"]
+    commit = meta.get("commit", "")
+    name = spec.get("name") or pretty_name(spec["id"])
+    color = spec.get("color") or color_for(name)
+    return App(
+        id=spec["id"], name=name, tagline=spec.get("tagline", ""),
+        version=meta.get("version") or commit[:7], tag=commit[:7], published_at=meta.get("date", ""),
+        release_url=f"https://github.com/{repo}/commit/{commit}" if commit else f"https://github.com/{repo}",
+        repo=repo, repo_url=f"https://github.com/{repo}", website=spec.get("website", ""), color=color,
+        ink_light=spec.get("ink_light", color), ink_dark=spec.get("ink_dark", color),
+        publisher=spec.get("publisher", repo.split("/")[0]), official=False,
+        order=spec.get("order", 20_000), prerelease=False,
+        asset_name=f"{repo}@{commit}", asset_url=f"local:{src}", asset_size=0, asset_digest="",
+        isolate=bool(spec.get("cross_origin_isolation")),
+        strip_scripts=tuple(spec.get("strip_scripts") or ()),
+    )
 
 
 def favicon_of(app_dir: Path) -> str | None:
     text = (app_dir / "index.html").read_text(encoding="utf-8", errors="replace")
     for tag in re.findall(r"<link\b[^>]*>", text, re.I):
-        if re.search(r'rel=["\'][^"\']*icon', tag, re.I):
-            m = re.search(r'href=["\']([^"\']+)["\']', tag, re.I)
+        if re.search(r'rel\s*=\s*["\']?[^"\'>]*icon', tag, re.I):
+            m = re.search(r'href\s*=\s*(?:"([^"]+)"|\'([^\']+)\'|([^\s>]+))', tag, re.I)
+            m = m and re.match(r"(.*)", next(g for g in m.groups() if g))
             if m and not re.match(r"(https?:|data:)", m.group(1)):
-                rel = re.sub(r"^\.?/", "", m.group(1))
-                if (app_dir / rel).is_file():
-                    return rel
+                parts = re.split(r"[?#]", m.group(1))[0].split("/")
+                # "./x", "/x" or "/<base path>/<app>/x": take the longest suffix that exists
+                for i in range(len(parts)):
+                    rel = "/".join(p for p in parts[i:] if p not in ("", "."))
+                    if rel and (app_dir / rel).is_file():
+                        return rel
     return None
 
 
@@ -553,26 +616,34 @@ def install_app(app: App, out: Path, token: str | None, fix_paths: bool) -> None
         except json.JSONDecodeError:
             pass
 
-    log(f"  ↓ {app.asset_name} ({app.asset_size / 1_048_576:.1f} MB)")
-    data, _ = http_get(app.asset_url, token, accept="application/octet-stream", timeout=900)
-    if app.asset_digest.startswith("sha256:"):
-        got = hashlib.sha256(data).hexdigest()
-        if got != app.asset_digest.split(":", 1)[1]:
-            raise ValueError(f"SHA-256 mismatch for {app.asset_name}")
-
     if app_dir.exists():
         shutil.rmtree(app_dir)
-    app_dir.mkdir(parents=True)
-    safe_extract(data, app_dir, app.asset_name)
+    if app.asset_url.startswith("local:"):
+        log(f"  ⧉ copying {app.asset_url[6:]}")
+        shutil.copytree(app.asset_url[6:], app_dir, ignore=shutil.ignore_patterns(".source.json"))
+    else:
+        log(f"  ↓ {app.asset_name} ({app.asset_size / 1_048_576:.1f} MB)")
+        data, _ = http_get(app.asset_url, token, accept="application/octet-stream", timeout=900)
+        if app.asset_digest.startswith("sha256:"):
+            got = hashlib.sha256(data).hexdigest()
+            if got != app.asset_digest.split(":", 1)[1]:
+                raise ValueError(f"SHA-256 mismatch for {app.asset_name}")
+        app_dir.mkdir(parents=True)
+        safe_extract(data, app_dir, app.asset_name)
+    if app.entry:
+        use_entry_page(app_dir, app.entry)
     hoist_app_root(app_dir)
     pruned = prune(app_dir)
     if pruned:
         log(f"    pruned {pruned} unneeded file(s)/folder(s)")
 
     index = app_dir / "index.html"
-    index.write_text(set_title(index.read_text(encoding="utf-8", errors="surrogateescape"),
-                               f"{app.name} {app.version}"),
-                     encoding="utf-8", errors="surrogateescape")
+    text = index.read_text(encoding="utf-8", errors="surrogateescape")
+    m = re.search(r"<title\b[^>]*>(.*?)</title\s*>", text, re.I | re.S)
+    old_title = html.unescape(m.group(1)).strip() if m else ""
+    index.write_text(set_title(text, f"{app.name} {app.version}"), encoding="utf-8", errors="surrogateescape")
+    if old_title:
+        set_framework_title(app_dir, old_title, f"{app.name} {app.version}")
     if fix_paths and (n := relativize_root_paths(app_dir)):
         log(f"    rewrote {n} root-absolute path(s)")
     if app.strip_scripts and (n := strip_scripts(app_dir, app.strip_scripts)):
@@ -721,7 +792,7 @@ td.num{width:1%}td.links-cell .links{gap:10px}
   <footer class="footer">
     <p class="hud faint">Built __BUILT__ · <a href="apps.json">apps.json</a></p>
     <p>Each app runs entirely in your browser. Documents and libraries stay in this browser for this site; export or back them up from inside each app.</p>
-    <p class="faint">Apps and logos by <a href="https://getartcraft.com/apps" rel="noopener">ArtCraft</a> (Apache-2.0 / MIT). Layout after <a href="https://github.com/AurelioB/artcraft-web-launcher" rel="noopener">ArtCraft Web Launcher</a>. Fonts: Archivo and Geist Mono (SIL OFL).</p>
+    <p class="faint">Craft apps and logos by <a href="https://getartcraft.com/apps" rel="noopener">ArtCraft</a> (Apache-2.0 / MIT); other apps by their authors, linked on each card. Layout after <a href="https://github.com/AurelioB/artcraft-web-launcher" rel="noopener">ArtCraft Web Launcher</a>. Fonts: Archivo and Geist Mono (SIL OFL).</p>
   </footer>
   <script id="data" type="application/json">__DATA__</script>
   <script>
@@ -844,6 +915,7 @@ def main() -> int:
     ap.add_argument("--scan", type=int, default=10, help="recent releases to scan per repo")
     ap.add_argument("--fix-paths", action="store_true", help="rewrite '/root' asset paths to './relative'")
     ap.add_argument("--refresh-icons", action="store_true")
+    ap.add_argument("--max-mb", type=int, default=1000, help="fail if the site is larger (default 1000)")
     ap.add_argument("--clean", action="store_true", help="delete the output folder first")
     args = ap.parse_args()
 
@@ -909,10 +981,18 @@ def main() -> int:
     extra_file = Path(args.extra_apps) if args.extra_apps else None
     extras = json.loads(extra_file.read_text()).get("apps", []) if extra_file and extra_file.is_file() else []
     for spec in extras:
+        if spec.get("enabled") is False:
+            log(f"- {spec['id']}: disabled in {extra_file.name}")
+            continue
         if not wanted(spec["id"], spec["repo"].split("/")[-1]):
             continue
         try:
-            app = find_extra_release(spec, token, args.prereleases, args.scan)
+            if spec.get("source") == "local":
+                app = local_app(spec)
+                if not app:
+                    continue
+            else:
+                app = find_extra_release(spec, token, args.prereleases, args.scan)
         except urllib.error.HTTPError as e:
             log(f"  ! {spec['repo']}: {e.code}")
             failures.append(f"{spec['repo']}: HTTP {e.code}")
@@ -923,7 +1003,7 @@ def main() -> int:
         if app.id in apps:
             log(f"  ! {spec['repo']}: id '{app.id}' already used, skipping")
             continue
-        log(f"• {app.name} {app.version}  ({app.repo} {app.tag}, {app.asset_name})")
+        log(f"• {app.name} {app.version}  ({app.repo} {app.tag})")
         try:
             install_app(app, out, token, args.fix_paths)
             fetch_icon(app, out, args.refresh_icons)
@@ -953,8 +1033,13 @@ def main() -> int:
 
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file() and not p.name.startswith("."))
     log(f"\nBuilt {len(ordered)} app(s) into {out}/ ({total / 1e6:.0f} MB)")
-    if total > 900e6:
-        log("warning: GitHub Pages sites are limited to 1 GB; use --exclude to drop the largest apps")
+    if total > args.max_mb * 1e6:
+        log(f"error: the site is {total / 1e6:.0f} MB, over the {args.max_mb} MB limit "
+            "(GitHub Pages sites may be no larger than 1 GB). Leave apps out with --exclude "
+            "(or the EXCLUDE_APPS variable); not deploying.")
+        return 2
+    if total > 0.9 * args.max_mb * 1e6:
+        log(f"warning: {total / 1e6:.0f} MB is close to the {args.max_mb} MB limit")
     if failures:
         log("Failures:\n  " + "\n  ".join(failures))
     return 1 if failures and not ordered else 0
