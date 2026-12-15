@@ -95,7 +95,7 @@ jobs:
           # (Settings > Secrets and variables > Actions > Variables), e.g. "lightcraft".
           python scripts/build_site.py --org storytold --out site \
             ${{ inputs.prereleases && '--prereleases' || '' }} \
-            --exclude solidcraft ${{ vars.EXCLUDE_APPS }}
+            --exclude solidcraft craft-launcher craft-anything vectorcraft notecraft mailcraft ${{ vars.EXCLUDE_APPS }}
           du -sh site
 
       - uses: actions/upload-pages-artifact@v4
