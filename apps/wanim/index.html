@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#111214">
+  <title>Wanim</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "wanim": "./dist/wanim.browser.js",
+      "numpy-ts": "./dist/numpy-ts.browser.js",
+      "py2js": "./dist/bridge.browser.js"
+    }
+  }
+  </script>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="group files">
+      <span class="brand">Wanim</span>
+      <label class="sr-only" for="file">Script</label>
+      <select id="file" title="Your scripts (saved in this browser)"></select>
+      <div class="menu">
+        <button type="button" id="file-menu" aria-haspopup="true" aria-expanded="false" title="File actions">⋯</button>
+        <div class="menu-list" id="file-menu-list" role="menu" hidden>
+          <button type="button" role="menuitem" data-act="new">New script…</button>
+          <button type="button" role="menuitem" data-act="rename">Rename…</button>
+          <button type="button" role="menuitem" data-act="duplicate">Duplicate</button>
+          <button type="button" role="menuitem" data-act="import">Open .py file…</button>
+          <button type="button" role="menuitem" data-act="download">Download .py</button>
+          <button type="button" role="menuitem" data-act="share">Copy share link</button>
+          <hr>
+          <button type="button" role="menuitem" data-act="delete" class="danger">Delete…</button>
+        </div>
+      </div>
+      <input type="file" id="import-input" accept=".py,text/x-python,text/plain" multiple hidden>
+    </div>
+
+    <div class="group run">
+      <button type="button" id="run" class="primary" title="Run (Ctrl/⌘+Enter)">▶ Run</button>
+      <button type="button" id="stop" title="Stop (Esc)" disabled>■</button>
+      <label class="check" title="Re-run automatically a moment after you stop typing">
+        <input type="checkbox" id="autorun"> Auto
+      </label>
+      <label class="sr-only" for="scene">Scene</label>
+      <select id="scene" title="Which scene to play">
+        <option value="">All scenes</option>
+      </select>
+      <label class="sr-only" for="quality">Quality</label>
+      <select id="quality" title="Resolution and frame rate">
+        <option value="-ql">480p · 15 fps</option>
+        <option value="-qm" selected>720p · 30 fps</option>
+        <option value="-qh">1080p · 60 fps</option>
+        <option value="-q4k">4K · 60 fps</option>
+      </select>
+      <label class="sr-only" for="mode">Playback</label>
+      <select id="mode" title="Playback mode">
+        <option value="normal">Play once</option>
+        <option value="slides">Slides (step with ← →)</option>
+        <option value="animation">Loop</option>
+      </select>
+    </div>
+
+    <div class="group out">
+      <button type="button" id="record" title="Run and save the result as a video">● Record</button>
+      <button type="button" id="snapshot" title="Save the current frame as a PNG">PNG</button>
+      <button type="button" id="layout" title="Side by side / stacked">⇆</button>
+      <a class="docs" href="https://wanim.org/docs/intro" target="_blank" rel="noopener" title="Wanim documentation">Docs ↗</a>
+    </div>
+  </header>
+
+  <main id="main" class="split side">
+    <section class="pane editor-pane" aria-label="Code">
+      <div id="editor" class="editor"></div>
+    </section>
+    <div class="gutter" id="gutter" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize"></div>
+    <section class="pane preview-pane" aria-label="Preview">
+      <div class="stage-wrap" id="stage-wrap">
+        <canvas id="stage" width="1280" height="720"></canvas>
+        <div class="stage-empty" id="stage-empty">Press <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd> to run</div>
+        <div class="stage-tools">
+          <span class="rec-dot" id="rec-dot" hidden>REC</span>
+          <span class="slide-nav" id="slide-nav" hidden>
+            <button type="button" id="prev" title="Previous (←)">◀</button>
+            <button type="button" id="next" title="Next (→ or Space)">▶</button>
+          </span>
+          <button type="button" id="replay" title="Replay">↺</button>
+          <button type="button" id="fullscreen" title="Full screen (F)">⛶</button>
+        </div>
+      </div>
+      <div class="log-head">
+        <span id="status" class="status">Ready</span>
+        <button type="button" id="clear-log" title="Clear the log">Clear</button>
+      </div>
+      <div id="log" class="log" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <div id="drop" class="drop" hidden>Drop .py files to open them</div>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
