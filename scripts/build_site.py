@@ -9,6 +9,9 @@ apps listed in the ArtCraft Launcher catalogue, it:
      and prunes files that shouldn't be published (Cargo build leftovers,
      precompressed .gz/.br copies, _headers/.htaccess samples),
   3. sets that app's <title> to "<Project> <version>",
+  4. stores its big .wasm files gzipped (about a third of the size) with a
+     small script that inflates them in the browser, to fit more apps in
+     GitHub Pages' 1 GB,
 then writes <out>/index.html, a launcher page styled after ArtCraft Web
 Launcher, plus <out>/apps.json.
 
@@ -19,6 +22,8 @@ Standard library only. Usage:
 from __future__ import annotations
 
 import argparse
+import base64
+import gzip
 import hashlib
 import html
 import io
@@ -30,6 +35,7 @@ import sys
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import asdict, dataclass
@@ -72,7 +78,7 @@ TEXT_EXTS = {".html", ".htm", ".js", ".mjs", ".css", ".json", ".webmanifest"}
 STAMP = ".artcraft-build.json"
 SKIPPED: list[dict] = []   # repos with releases but no web build, for the end-of-build summary
 # Bump when unpacking/patching changes, so cached apps are re-processed.
-BUILDER_VERSION = 3
+BUILDER_VERSION = 4
 
 
 def log(msg: str) -> None:
@@ -212,6 +218,7 @@ class App:
     isolate: bool = False                 # needs cross-origin isolation (SharedArrayBuffer)
     strip_scripts: tuple = ()             # remove <script src> tags whose URL contains these
     entry: str = ""                       # regex for the page to serve as index.html, if not index.html
+    gzip_wasm: bool = True                # store big .wasm files gzipped (see gzip_wasm())
     shot_keys: tuple = ()                 # screenshot keys from the catalogue
     shot: str = ""                        # site path of the downloaded screenshot
 
@@ -604,6 +611,161 @@ def natural_key(s: str):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
 
 
+# --- Gzipped WebAssembly -----------------------------------------------------
+# GitHub Pages counts a site's files as stored, and the apps are mostly .wasm,
+# which gzip shrinks to about a third. So big .wasm files are stored as
+# "<name>.wasm.gz", and a small script in each page (and in each worker script
+# that loads one) makes fetch() of "<name>.wasm" get the .gz and inflate it
+# with the browser's DecompressionStream, handing the app an ordinary
+# application/wasm response. PhotoCraft's own release does the same with its
+# app. Needs Chrome/Edge 80+, Firefox 113+ or Safari 16.4+.
+
+GZ_MIN_BYTES = 1 << 20          # leave small .wasm files alone
+GZ_SHIM = """/* ArtCraft Pages: big .wasm files are stored gzipped (name.wasm.gz); this inflates them. */
+(function(){var g=typeof self!=="undefined"?self:globalThis,f=g.fetch;if(!f||f.__gzWasm)return;
+var L=__FILES__,K=Object.keys(L);function B(){return g.document&&g.document.baseURI||g.location&&g.location.href}
+function hit(u){try{var p=new URL(u,B()).pathname;for(var i=0;i<K.length;i++)
+if(p.slice(-K[i].length-1)==="/"+K[i])return K[i]}catch(e){}return null}
+function inflate(r,n){if(!r.ok||!r.body)return r;var rd=r.body.getReader();return rd.read().then(function(a){
+var h=a.value||new Uint8Array(0),b=new ReadableStream({start:function(c){if(h.length)c.enqueue(h);if(a.done)c.close()},
+pull:function(c){return rd.read().then(function(x){x.done?c.close():c.enqueue(x.value)})},cancel:function(w){return rd.cancel(w)}});
+if(h[0]===31&&h[1]===139){if(typeof DecompressionStream==="undefined")throw new Error("This browser can't unpack "+
+"compressed WebAssembly (needs Chrome/Edge 80+, Firefox 113+ or Safari 16.4+).");b=b.pipeThrough(new DecompressionStream("gzip"))}
+return new Response(b,{status:200,statusText:"OK",headers:{"Content-Type":"application/wasm","Content-Length":String(n)}})})}
+function gzf(input,init){var req=typeof Request!=="undefined"&&input instanceof Request,u=req?input.url:String(input),k=hit(u);
+if(!k)return f.apply(this,arguments);var x=new URL(u,B());x.pathname+=".gz";
+var o=req?{credentials:input.credentials,signal:input.signal,cache:input.cache}:{};for(var j in init||{})o[j]=init[j];delete o.integrity;
+return f.call(g,x.href,o).then(function(r){return inflate(r,L[k])})}
+gzf.__gzWasm=1;g.fetch=gzf})();
+"""
+SW_RE = re.compile(r"""addEventListener\(\s*["']fetch["']|\bonfetch\s*=""")
+SRI_TAG_RE = re.compile(r"""<(?:script|link)\b[^>]*>""", re.I)
+SHA_ENTRY_RE = re.compile(r"""(\{\s*"file"\s*:\s*")([^"]+)("\s*,\s*"sha256"\s*:\s*")([0-9a-f]{64})(")""")
+
+
+def _read(p: Path) -> str:
+    return p.read_text(encoding="utf-8", errors="surrogateescape")
+
+
+def _write(p: Path, text: str) -> None:
+    p.write_text(text, encoding="utf-8", errors="surrogateescape")
+
+
+def _prepend_js(text: str, code: str) -> str:
+    """Put code at the top of a script, after any "use strict" prologue (so it stays strict)."""
+    m = re.match(r"""(\s*(?:(?://[^\n]*\n|/\*.*?\*/)\s*)*)(["']use strict["'];?[^\n]*\n)?""", text, re.S)
+    at = m.end() if m and m.group(2) else 0
+    return text[:at] + code.replace("\n", "") + "\n" + text[at:]
+
+
+def gzip_wasm(app_dir: Path) -> tuple[int, int, int]:
+    """Store big .wasm files as .wasm.gz and make the app inflate them. Returns (files, before, after)."""
+    files: dict[str, int] = {}
+    before = after = 0
+    for p in sorted(app_dir.rglob("*.wasm")):
+        size = p.stat().st_size
+        if size < GZ_MIN_BYTES:
+            continue
+        packed = gzip.compress(p.read_bytes(), 9, mtime=0)
+        if len(packed) > 0.9 * size:
+            continue
+        p.with_name(p.name + ".gz").write_bytes(packed)
+        p.unlink()
+        files[p.relative_to(app_dir).as_posix()] = size
+        before += size
+        after += len(packed)
+    if not files:
+        return 0, 0, 0
+
+    shim = GZ_SHIM.replace("__FILES__", json.dumps(files, separators=(",", ":")))
+    names = sorted({PurePosixPath(r).name for r in files}, key=len, reverse=True)
+    name_alt = "|".join(re.escape(n) for n in names)
+    quoted = re.compile(rf"""(?<=[/"'`])({name_alt})(?=["'`?#])""")
+    preload = re.compile(rf"""<link\b[^>]*?\bhref\s*=\s*["'][^"']*?(?:{name_alt})["'][^>]*>""", re.I)
+
+    def fix_preload(m: re.Match) -> str:
+        tag = re.sub(r"""\s(?:integrity|type)\s*=\s*(?:"[^"]*"|'[^']*')""", "", m.group(0))
+        return quoted.sub(lambda q: q.group(1) + ".gz", tag)
+
+    for f in sorted(app_dir.rglob("*")):
+        ext = f.suffix.lower()
+        if not f.is_file() or ext not in (".html", ".htm", ".js", ".mjs", ".json"):
+            continue
+        text = _read(f)
+        if ext in (".html", ".htm"):
+            if "data-gz-wasm" in text:
+                continue
+            text = preload.sub(fix_preload, text)
+            tag = f"<script data-gz-wasm>{shim}</script>"
+            text, n = re.subn(r"(<head\b[^>]*>)", lambda m: m.group(1) + tag, text, count=1, flags=re.I)
+            _write(f, text if n else tag + text)
+        elif not any(n in text for n in names):
+            continue
+        elif ext == ".json" or SW_RE.search(text):
+            # Service workers and their file lists fetch and keep the .gz itself.
+            _write(f, quoted.sub(lambda q: q.group(1) + ".gz", text))
+        elif "__gzWasm" not in text:
+            _write(f, _prepend_js(text, shim))   # a loader or worker that fetches the wasm
+    return len(files), before, after
+
+
+def fix_integrity(app_dir: Path) -> int:
+    """Recompute Subresource Integrity hashes of local files whose contents we changed."""
+    changed = 0
+    for page in list(app_dir.rglob("*.html")) + list(app_dir.rglob("*.htm")):
+        text = _read(page)
+        if "integrity" not in text:
+            continue
+
+        def fix(m: re.Match) -> str:
+            nonlocal changed
+            tag = m.group(0)
+            ref = re.search(r"""\b(?:src|href)\s*=\s*["']([^"']+)["']""", tag)
+            sri = re.search(r"""\bintegrity\s*=\s*["'](sha256|sha384|sha512)-([^"'\s]+)["']""", tag)
+            if not ref or not sri or re.match(r"^[a-z][\w+.-]*:|^//", ref.group(1), re.I):
+                return tag
+            target = (page.parent / urllib.parse.unquote(re.split(r"[?#]", ref.group(1))[0])).resolve()
+            if not target.is_file() or app_dir.resolve() not in target.parents:
+                return tag
+            digest = base64.b64encode(hashlib.new(sri.group(1), target.read_bytes()).digest()).decode()
+            if digest == sri.group(2):
+                return tag
+            changed += 1
+            return tag[:sri.start(2)] + digest + tag[sri.end(2):]
+
+        new = SRI_TAG_RE.sub(fix, text)
+        if new != text:
+            _write(page, new)
+    return changed
+
+
+def fix_sha_manifests(app_dir: Path) -> int:
+    """Update {"file": ..., "sha256": ...} lists (an app's own offline service worker checks them)."""
+    changed = 0
+    for f in sorted(app_dir.rglob("*")):
+        if not f.is_file() or f.suffix.lower() not in (".js", ".json") or f.stat().st_size > 5_000_000:
+            continue
+        text = _read(f)
+        if '"sha256"' not in text:
+            continue
+
+        def fix(m: re.Match) -> str:
+            nonlocal changed
+            target = app_dir / m.group(2)
+            if not target.is_file():
+                return m.group(0)
+            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            if digest == m.group(4):
+                return m.group(0)
+            changed += 1
+            return m.group(1) + m.group(2) + m.group(3) + digest + m.group(5)
+
+        new = SHA_ENTRY_RE.sub(fix, text)
+        if new != text:
+            _write(f, new)
+    return changed
+
+
 def find_extra_release(spec: dict, token: str | None, prereleases: bool, scan: int) -> App | None:
     full = spec["repo"]
     repo, _ = gh_json(f"{API}/repos/{full}", token)
@@ -635,12 +797,13 @@ def find_extra_release(spec: dict, token: str | None, prereleases: bool, scan: i
                 isolate=bool(spec.get("cross_origin_isolation")),
                 strip_scripts=tuple(spec.get("strip_scripts") or ()),
                 entry=spec.get("entry_html", ""),
+                gzip_wasm=spec.get("gzip_wasm", True) is not False,
             )
     return None
 
 
 def local_app(spec: dict) -> App | None:
-    """An app built earlier in the workflow (e.g. by build_typst_editor.sh)
+    """An app built earlier in the workflow (e.g. by build_studio.sh)
     into spec["path"], described by the .source.json written next to it."""
     src = Path(spec["path"])
     if not src.is_absolute():
@@ -668,6 +831,7 @@ def local_app(spec: dict) -> App | None:
         asset_name=f"{repo}@{commit}+build.{meta.get('build', '')}", asset_url=f"local:{src}", asset_size=0, asset_digest="",
         isolate=bool(spec.get("cross_origin_isolation")),
         strip_scripts=tuple(spec.get("strip_scripts") or ()),
+        gzip_wasm=spec.get("gzip_wasm", True) is not False,
     )
 
 
@@ -687,14 +851,15 @@ def favicon_of(app_dir: Path) -> str | None:
     return None
 
 
-def install_app(app: App, out: Path, token: str | None, fix_paths: bool) -> None:
+def install_app(app: App, out: Path, token: str | None, fix_paths: bool, gz: bool = True) -> None:
     app_dir = out / app.id
     stamp = app_dir / STAMP
     app.path = f"{app.id}/"
     if stamp.is_file():
         try:
             prev = json.loads(stamp.read_text())
-            if prev.get("asset_name") == app.asset_name and prev.get("builder") == BUILDER_VERSION:
+            if prev.get("asset_name") == app.asset_name and prev.get("builder") == BUILDER_VERSION \
+                    and prev.get("gz", True) == (gz and app.gzip_wasm):
                 log(f"  = up to date, skipping download")
                 return
         except json.JSONDecodeError:
@@ -739,7 +904,14 @@ def install_app(app: App, out: Path, token: str | None, fix_paths: bool) -> None
         log(f"    repaired missing module: {path}")
     for f, spec, _ in missing_refs(app_dir):
         log(f"    warning: {f.relative_to(app_dir).as_posix()} references missing {spec}")
-    stamp.write_text(json.dumps({"asset_name": app.asset_name, "builder": BUILDER_VERSION}))
+    if gz and app.gzip_wasm:
+        n, before, after = gzip_wasm(app_dir)
+        if n:
+            log(f"    gzipped {n} .wasm file(s): {before / 1e6:.1f} MB -> {after / 1e6:.1f} MB")
+    if n := fix_integrity(app_dir):
+        log(f"    updated {n} integrity hash(es)")
+    stamp.write_text(json.dumps({"asset_name": app.asset_name, "builder": BUILDER_VERSION,
+                                 "gz": gz and app.gzip_wasm}))
 
 
 def fetch_shot(app: App, out: Path, refresh: bool) -> None:
@@ -1140,7 +1312,8 @@ def render_index(apps: list[App], title: str) -> str:
     data = []
     for i, a in enumerate(apps):
         d = asdict(a)
-        for k in ("asset_url", "asset_digest", "order", "isolate", "strip_scripts", "shot_keys", "entry"):
+        for k in ("asset_url", "asset_digest", "order", "isolate", "strip_scripts", "shot_keys", "entry",
+                  "gzip_wasm"):
             d.pop(k)
         d["idx"] = i
         d["num"] = f"{i + 1:02d}"
@@ -1173,6 +1346,8 @@ def main() -> int:
     ap.add_argument("--prereleases", action="store_true", help="also consider pre-releases")
     ap.add_argument("--scan", type=int, default=100,
                     help="how many recent releases to look through per repo, after the latest stable one")
+    ap.add_argument("--no-gzip-wasm", action="store_true",
+                    help="store .wasm files as they are (by default big ones are stored gzipped)")
     ap.add_argument("--fix-paths", action="store_true", help="rewrite '/root' asset paths to './relative'")
     ap.add_argument("--refresh-icons", action="store_true")
     ap.add_argument("--max-mb", type=int, default=1000, help="fail if the site is larger (default 1000)")
@@ -1230,7 +1405,7 @@ def main() -> int:
             continue
         log(f"• {app.name} {app.version}  ({repo['full_name']} {app.tag})")
         try:
-            install_app(app, out, token, args.fix_paths)
+            install_app(app, out, token, args.fix_paths, not args.no_gzip_wasm)
             fetch_icon(app, out, args.refresh_icons)
             fetch_shot(app, out, args.refresh_icons)
             apps[app.id] = app
@@ -1266,7 +1441,7 @@ def main() -> int:
             continue
         log(f"• {app.name} {app.version}  ({app.repo} {app.tag})")
         try:
-            install_app(app, out, token, args.fix_paths)
+            install_app(app, out, token, args.fix_paths, not args.no_gzip_wasm)
             fetch_icon(app, out, args.refresh_icons)
             apps[app.id] = app
         except Exception as e:
@@ -1287,6 +1462,7 @@ def main() -> int:
     ordered = sorted(apps.values(), key=lambda a: (a.order, a.name.lower()))
     for a in ordered:
         add_launcher_tab(out / a.id)
+        fix_sha_manifests(out / a.id)
     (out / "index.html").write_text(render_index(ordered, args.title), encoding="utf-8")
     write_pwa_files(out, ordered, args.title)
     (out / "apps.json").write_text(json.dumps({

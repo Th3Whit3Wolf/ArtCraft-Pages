@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#111214">
+  <title>Studio</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./studio.css">
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "wanim": "./wanim/wanim.browser.js",
+      "numpy-ts": "./wanim/numpy-ts.browser.js",
+      "py2js": "./wanim/bridge.browser.js"
+    }
+  }
+  </script>
+  <script type="module" src="./studio.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <span class="brand">Studio</span>
+    <label class="sr-only" for="project">Project</label>
+    <select id="project" title="Your projects (saved in this browser)"></select>
+    <div class="menu">
+      <button type="button" class="menu-btn" data-menu="project-menu" title="Project actions">⋯</button>
+      <div class="menu-list" id="project-menu" role="menu" hidden>
+        <button type="button" data-act="project-new">New project…</button>
+        <button type="button" data-act="project-rename">Rename…</button>
+        <button type="button" data-act="project-duplicate">Duplicate</button>
+        <hr>
+        <button type="button" data-act="project-export">Download as .zip</button>
+        <button type="button" data-act="project-import">Open .zip as project…</button>
+        <hr>
+        <button type="button" data-act="project-delete" class="danger">Delete project…</button>
+      </div>
+    </div>
+    <span class="spacer"></span>
+    <span id="save-state" class="save-state" title="Everything is saved in this browser">Saved</span>
+    <div class="menu">
+      <button type="button" class="menu-btn" data-menu="help-menu" title="Documentation">Docs ▾</button>
+      <div class="menu-list right" id="help-menu" role="menu" hidden>
+        <a href="https://typst.app/docs/" target="_blank" rel="noopener">Typst documentation ↗</a>
+        <a href="https://typst.app/universe/" target="_blank" rel="noopener">Typst packages ↗</a>
+        <a href="https://wanim.org/docs/intro" target="_blank" rel="noopener">Wanim documentation ↗</a>
+        <a href="https://docs.manim.community/en/stable/reference.html" target="_blank" rel="noopener">Manim reference ↗</a>
+        <hr>
+        <button type="button" data-act="shortcuts">Keyboard shortcuts</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="layout" class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-head">
+        <span>Files</span>
+        <span class="side-actions">
+          <button type="button" data-act="file-new" title="New file">＋</button>
+          <button type="button" data-act="file-upload" title="Add files from your computer">⇪</button>
+        </span>
+      </div>
+      <ul id="tree" class="tree" role="tree"></ul>
+      <p class="side-hint">Drop files here to add them. Drop an image on a <b>.typ</b> file in the editor to embed it.</p>
+      <input type="file" id="upload-input" multiple hidden>
+      <input type="file" id="zip-input" accept=".zip,application/zip" hidden>
+      <input type="file" id="image-input" accept="image/*" multiple hidden>
+    </aside>
+
+    <section class="editor-col">
+      <div id="tabs" class="tabs" role="tablist"></div>
+      <div id="editor" class="editor"></div>
+      <div id="viewer" class="viewer" hidden></div>
+      <div id="welcome" class="welcome" hidden>
+        <p>Open a file from the list, or create one with <b>＋</b>.</p>
+      </div>
+    </section>
+
+    <div class="gutter" id="gutter" role="separator" aria-orientation="vertical" tabindex="0" title="Drag to resize"></div>
+
+    <section class="preview-col">
+      <div class="ptabs" role="tablist">
+        <button type="button" role="tab" id="ptab-typst" data-panel="typst" aria-selected="true">Document</button>
+        <button type="button" role="tab" id="ptab-manim" data-panel="manim" aria-selected="false">Animation</button>
+        <span class="spacer"></span>
+        <button type="button" id="layout-toggle" class="icon" title="Move the preview below the editor">⇅</button>
+      </div>
+
+      <!-- Typst -->
+      <div class="panel" id="panel-typst">
+        <div class="ptools">
+          <label class="sr-only" for="typst-main">Main file</label>
+          <select id="typst-main" title="The file Typst compiles"></select>
+          <button type="button" id="typst-compile" class="primary" title="Compile now (Ctrl/⌘+Enter)">Compile</button>
+          <span class="zoom">
+            <button type="button" id="zoom-out" title="Zoom out">−</button>
+            <button type="button" id="zoom-fit" title="Fit width">Fit</button>
+            <button type="button" id="zoom-in" title="Zoom in">＋</button>
+          </span>
+          <span class="spacer"></span>
+          <button type="button" id="typst-insert-image" title="Embed an image at the cursor">Image…</button>
+          <div class="menu">
+            <button type="button" class="menu-btn" data-menu="export-menu" title="Export">Export ▾</button>
+            <div class="menu-list right" id="export-menu" role="menu" hidden>
+              <button type="button" data-act="export-pdf">PDF</button>
+              <button type="button" data-act="export-svg">SVG (whole document)</button>
+              <button type="button" data-act="export-png">PNG (one per page)</button>
+            </div>
+          </div>
+          <div class="menu">
+            <button type="button" class="menu-btn icon" data-menu="typst-settings" title="Settings">⚙</button>
+            <div class="menu-list right settings" id="typst-settings" hidden>
+              <label><input type="checkbox" id="opt-autocompile" checked> Compile as I type</label>
+              <label><input type="checkbox" id="opt-embed" checked> Embed inserted images as base64 (<code>based</code>)</label>
+              <label>Shrink images larger than
+                <select id="opt-maxdim">
+                  <option value="0">— keep size —</option>
+                  <option value="1000">1000 px</option>
+                  <option value="1600" selected>1600 px</option>
+                  <option value="2400">2400 px</option>
+                </select>
+              </label>
+              <label>PNG export resolution
+                <select id="opt-dpi">
+                  <option value="1">72 dpi</option>
+                  <option value="2" selected>144 dpi</option>
+                  <option value="4.1667">300 dpi</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div id="typst-view" class="typst-view" tabindex="0">
+          <div class="placeholder" id="typst-placeholder">Open or create a <b>.typ</b> file to see the document here.</div>
+          <div id="typst-pages" class="typst-pages"></div>
+        </div>
+      </div>
+
+      <!-- Manim -->
+      <div class="panel" id="panel-manim" hidden>
+        <div class="ptools">
+          <button type="button" id="manim-run" class="primary" title="Run (Ctrl/⌘+Enter)">▶ Run</button>
+          <button type="button" id="manim-stop" title="Stop (Esc)" disabled>■</button>
+          <label class="check" title="Re-run a moment after you stop typing"><input type="checkbox" id="manim-auto"> Auto</label>
+          <label class="sr-only" for="manim-scene">Scene</label>
+          <select id="manim-scene" title="Which scene to play"></select>
+          <label class="sr-only" for="manim-quality">Quality</label>
+          <select id="manim-quality" title="Resolution and frame rate"></select>
+          <label class="sr-only" for="manim-mode">Playback</label>
+          <select id="manim-mode" title="Playback mode">
+            <option value="normal">Play once</option>
+            <option value="slides">Slides (← →)</option>
+            <option value="animation">Loop</option>
+            <option value="two-view">Two views</option>
+          </select>
+          <span class="spacer"></span>
+          <button type="button" id="manim-record" title="Run and save as a video">● Record</button>
+          <div class="menu">
+            <button type="button" class="menu-btn" data-menu="manim-more" title="More">⋯</button>
+            <div class="menu-list right" id="manim-more" role="menu" hidden>
+              <button type="button" data-act="manim-png">Save frame as PNG</button>
+              <button type="button" data-act="manim-to-typst">Insert frame into the Typst document</button>
+              <button type="button" data-act="manim-share">Copy share link (wanim.org format)</button>
+            </div>
+          </div>
+        </div>
+        <div class="stage-wrap" id="stage-wrap">
+          <canvas id="stage" width="1280" height="720"></canvas>
+          <div class="placeholder stage-empty" id="stage-empty">Open a <b>.py</b> file and press <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd></div>
+          <div class="stage-tools">
+            <span class="rec-dot" id="rec-dot" hidden>REC</span>
+            <span id="slide-nav" hidden>
+              <button type="button" id="slide-prev" title="Previous (←)">◀</button>
+              <button type="button" id="slide-next" title="Next (→ or Space)">▶</button>
+            </span>
+            <button type="button" id="manim-replay" title="Replay">↺</button>
+            <button type="button" id="manim-fullscreen" title="Full screen (F)">⛶</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="problems">
+        <div class="problems-head">
+          <span id="status" class="status">Ready</span>
+          <span class="spacer"></span>
+          <button type="button" id="log-clear" title="Clear messages">Clear</button>
+        </div>
+        <div id="log" class="log" aria-live="polite"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="drop" class="drop" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="shortcuts" class="dialog">
+    <h2>Keyboard shortcuts</h2>
+    <table>
+      <tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd></td><td>Compile the document / run the scene</td></tr>
+      <tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>S</kbd></td><td>Save now (everything also saves as you type)</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Stop the running scene</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Previous / next slide (outside the editor)</td></tr>
+      <tr><td><kbd>F</kbd></td><td>Full-screen animation (outside the editor)</td></tr>
+      <tr><td><kbd>F1</kbd></td><td>All editor commands</td></tr>
+    </table>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+</body>
+</html>

@@ -20,18 +20,6 @@
       ]
     },
     {
-      "id": "typst",
-      "name": "Typst Editor",
-      "tagline": "Write Typst and export PDFs, compiled in your browser",
-      "repo": "Mapaor/typst-online-editor",
-      "publisher": "Mapaor",
-      "color": "#239dad",
-      "ink_light": "#1a7884",
-      "ink_dark": "#4fc6d4",
-      "source": "local",
-      "path": "build/typst-editor"
-    },
-    {
       "id": "cyberchef",
       "name": "CyberChef",
       "tagline": "Encoding, encryption, compression and data analysis: the Cyber Swiss Army Knife",
@@ -46,16 +34,17 @@
       "entry_html": "^CyberChef_v[\\d.]+\\.html$"
     },
     {
-      "id": "wanim",
-      "name": "Wanim",
-      "tagline": "Manim (3Blue1Brown's animation engine) Python, running in your browser",
+      "id": "studio",
+      "name": "Studio",
+      "tagline": "Typst documents and Manim animations in one editor: live preview, PDF export, embedded images",
       "repo": "Acfboy/Wanim",
-      "publisher": "Acfboy",
+      "publisher": "Typst + Wanim",
       "color": "#3a8fd6",
       "ink_light": "#1f6fb3",
       "ink_dark": "#6db5f0",
+      "website": "https://typst.app/docs/",
       "source": "local",
-      "path": "build/wanim"
+      "path": "build/studio"
     }
   ]
 }
