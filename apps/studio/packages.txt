@@ -37,4 +37,4 @@ mitex            # write LaTeX math in Typst
 
 
 # Misc
-Conch            # Shell simulator
+conch            # Shell simulator
