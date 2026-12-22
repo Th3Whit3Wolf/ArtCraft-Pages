@@ -1,12 +1,15 @@
 {
   "name": "studio",
   "private": true,
-  "description": "Typst + Manim (Wanim) studio for the ArtCraft Pages site. Built by scripts/build_studio.sh.",
+  "description": "Typst + Manim (Wanim) studio for the ArtCraft Pages site. Built by scripts/build_studio.sh. typstVersion must match the Typst inside typst.ts (0.8.0-rc4 = Typst 0.15.1; 0.7.0 = 0.14.2): it picks which package versions to ship.",
   "dependencies": {
-    "@myriaddreamin/typst.ts": "0.7.0",
-    "@myriaddreamin/typst-ts-web-compiler": "0.7.0",
-    "@myriaddreamin/typst-ts-renderer": "0.7.0",
+    "@myriaddreamin/typst.ts": "0.8.0-rc4",
+    "@myriaddreamin/typst-ts-web-compiler": "0.8.0-rc4",
+    "@myriaddreamin/typst-ts-renderer": "0.8.0-rc4",
     "monaco-editor": "0.58.0",
-    "esbuild": "0.28.2"
-  }
+    "esbuild": "0.28.2",
+    "planck": "1.5.1",
+    "pptxgenjs": "4.0.1"
+  },
+  "typstVersion": "0.15.1"
 }

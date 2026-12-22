@@ -44,7 +44,8 @@
       <button type="button" class="menu-btn" data-menu="help-menu" title="Documentation">Docs ▾</button>
       <div class="menu-list right" id="help-menu" role="menu" hidden>
         <a href="https://typst.app/docs/" target="_blank" rel="noopener">Typst documentation ↗</a>
-        <a href="https://typst.app/universe/" target="_blank" rel="noopener">Typst packages ↗</a>
+        <button type="button" data-act="packages">Built-in Typst packages…</button>
+        <a href="https://typst.app/universe/" target="_blank" rel="noopener">Typst Universe ↗</a>
         <a href="https://wanim.org/docs/intro" target="_blank" rel="noopener">Wanim documentation ↗</a>
         <a href="https://docs.manim.community/en/stable/reference.html" target="_blank" rel="noopener">Manim reference ↗</a>
         <hr>
@@ -100,6 +101,7 @@
             <button type="button" id="zoom-in" title="Zoom in">＋</button>
           </span>
           <span class="spacer"></span>
+          <button type="button" id="typst-packages" title="Built-in Typst packages (work offline)">Packages</button>
           <button type="button" id="typst-insert-image" title="Embed an image at the cursor">Image…</button>
           <div class="menu">
             <button type="button" class="menu-btn" data-menu="export-menu" title="Export">Export ▾</button>
@@ -107,6 +109,7 @@
               <button type="button" data-act="export-pdf">PDF</button>
               <button type="button" data-act="export-svg">SVG (whole document)</button>
               <button type="button" data-act="export-png">PNG (one per page)</button>
+              <button type="button" data-act="export-pptx">PowerPoint (.pptx)</button>
             </div>
           </div>
           <div class="menu">
@@ -122,6 +125,7 @@
                   <option value="2400">2400 px</option>
                 </select>
               </label>
+              <label><input type="checkbox" id="opt-pptx-vector"> PowerPoint: vector slides (sharper; PowerPoint 365 can “Convert to Shape”)</label>
               <label>PNG export resolution
                 <select id="opt-dpi">
                   <option value="1">72 dpi</option>
@@ -194,6 +198,13 @@
 
   <div id="drop" class="drop" hidden></div>
   <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="packages" class="dialog packages">
+    <h2>Built-in Typst packages</h2>
+    <p class="muted" id="packages-note"></p>
+    <input type="search" id="packages-filter" placeholder="Filter…" aria-label="Filter packages">
+    <ul id="packages-list" class="pk-list"></ul>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
   <dialog id="shortcuts" class="dialog">
     <h2>Keyboard shortcuts</h2>
     <table>

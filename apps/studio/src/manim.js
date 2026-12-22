@@ -1,6 +1,37 @@
 // Manim scenes via Wanim (Python -> JavaScript -> live canvas).
 // Wanim's bundles are loaded on first use through the page's import map
 // ("wanim", "numpy-ts", "py2js" -> ./wanim/*.js).
+// numpy works out of the box (Wanim's numpy-ts facade). manim_physics is our
+// port (physics/manim_physics.py), run as a prelude when a scene imports it.
+import MANIM_PHYSICS from "./physics/manim_physics.py";
+import * as physicsEngine from "./physics/engine.js";
+
+export const PHYSICS_NAMES = ["Charge", "ElectricField", "Wire", "MagneticField", "Lens", "Ray", "SpaceScene", "Space",
+  "Pendulum", "MultiPendulum", "RadialWave", "LinearWave", "StandingWave"];
+
+// `from manim_physics import …` lines become `pass` (the names are globals
+// from the prelude); `import manim_physics [as mp]` binds a namespace. Line
+// numbers stay the same, so error locations still match the editor.
+const MP_FROM_PAREN = /^([ \t]*)from[ \t]+manim_physics(?:\.[\w.]+)?[ \t]+import[ \t]*\(([^)]*)\)/gm;
+const MP_FROM = /^([ \t]*)from[ \t]+manim_physics(?:\.[\w.]+)?[ \t]+import[ \t]+[^\n]*$/gm;
+const MP_IMPORT = /^([ \t]*)import[ \t]+manim_physics(?:\.[\w.]+)?(?:[ \t]+as[ \t]+(\w+))?[ \t]*(?:#[^\n]*)?$/gm;
+export function rewritePhysicsImports(src) {
+  let physics = false;
+  const out = src
+    .replace(MP_FROM_PAREN, (m, ind) => { physics = true; return ind + "pass" + "\n".repeat((m.match(/\n/g) ?? []).length); })
+    .replace(MP_FROM, (m, ind) => { physics = true; return ind + "pass"; })
+    .replace(MP_IMPORT, (m, ind, alias) => { physics = true; return `${ind}${alias ?? "manim_physics"} = __manim_physics__`; });
+  return { source: out, physics };
+}
+const PRELUDE = MANIM_PHYSICS + `
+
+class __ManimPhysicsModule:
+    pass
+
+
+__manim_physics__ = __ManimPhysicsModule()
+${PHYSICS_NAMES.map((n) => `__manim_physics__.${n} = ${n}`).join("\n")}
+`;
 
 export const QUALITY = {
   "-ql": { label: "480p · 15 fps", w: 854, h: 480, fps: 15, bps: 4e6 },
@@ -40,6 +71,10 @@ async function load() {
 export async function wanimNames() {
   const { wanim } = await load();
   return Object.keys(wanim).filter((k) => /^[A-Za-z]\w*$/.test(k) && !/^(render_|build_|decode_|encode_|parse_|configure_|preload_|DEFAULT_)/.test(k));
+}
+export async function numpyNames() {
+  const np = await import("numpy-ts");
+  return [...new Set([...Object.keys(np).filter((k) => /^[a-z][a-z0-9_]*$/.test(k)), "pi", "e", "inf", "nan", "linalg", "random"])].sort();
 }
 export async function buildShareHash(code, quality) { const { wanim } = await load(); return wanim.build_embed_hash(code, { quality }); }
 export async function decodeShareHash(hash) { const { wanim } = await load(); return wanim.decode_embed_hash(hash); }
@@ -82,11 +117,14 @@ export class ManimRunner {
         this.canvas.width = q.w; this.canvas.height = q.h;
         run.recorder = this.startRecording(q, sceneName || baseName);
       }
-      run.promise = py2js.runPythonOnCanvas(source, this.canvas, {
+      const { source: code, physics } = rewritePhysicsImports(source);
+      run.promise = py2js.runPythonOnCanvas(code, this.canvas, {
         quality, mode, sceneName: sceneName || undefined, realtime: true, drawFrames: true, recordFrames: false,
+        ...(physics && { prelude: PRELUDE, preludeNames: PHYSICS_NAMES, globals: { __mp_engine: physicsEngine } }),
         signal: run.abort.signal,
         onScene: (name) => { if (this.current === run) this.onStatus(`Playing ${name}`, "busy"); },
         onController: (c) => { this.controller = c; },
+        onMessage: (m) => this.onMessage?.(m),
       });
       const result = await run.promise;
       if (this.current !== run) return null;
