@@ -2,8 +2,9 @@
 //
 // Messages in:  { id, type: "init", base, fonts? }
 //               { id, type: "sync", set: [{ path, text } | { path, bytes }], remove: [path] }
-//               { id, type: "fonts", fonts: [Uint8Array] }      (project fonts changed)
+//               { id, type: "fonts", fonts: [Uint8Array | url] } (project or extra fonts changed)
 //               { id, type: "compile", main, format: "vector" | "pdf" }
+//               { id, type: "query", main, selector, field? }   (e.g. speaker notes)
 // Messages out: { id, ok: true, ...result } | { id, ok: false, error }
 //
 // Paths are project-relative ("main.typ", "img/a.png"); the compiler sees them
@@ -15,7 +16,7 @@ import { withAccessModel, withPackageRegistry } from "@myriaddreamin/typst.ts/op
 let base = "";               // URL of the app folder, ending in "/"
 let compiler = null;
 let renderer = null;
-let projectFonts = [];       // Uint8Array[]
+let projectFonts = [];       // Uint8Array[] (project fonts) and URLs (extra fonts the document names)
 const files = new Map();     // path -> { text } | { bytes }
 const enc = new TextEncoder();
 
@@ -141,6 +142,14 @@ self.onmessage = (event) => {
         await buildCompiler();
       } else if (msg.type === "compile") {
         result = await compile(msg);
+      } else if (msg.type === "query") {
+        // Compile in a snapshot of the world, then query it (typst.ts's own query() skips the compile).
+        result = {
+          value: await compiler.runWithWorld({ mainFilePath: "/" + msg.main }, async (world) => {
+            await world.compile({ diagnostics: "none" });
+            return world.query({ selector: msg.selector, field: msg.field });
+          }),
+        };
       }
       const transfer = result.pdf ? [result.pdf.buffer] : [];
       self.postMessage({ id: msg.id, ok: true, ...result }, transfer);

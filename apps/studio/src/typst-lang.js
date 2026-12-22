@@ -58,7 +58,6 @@ const SNIPPETS = [
   ["show link", "show link: underline", "Underline links"],
   ["let function", "let ${1:name}(${2:arg}) = {\n  ${3:arg}\n}", "Define a function"],
   ["import package", 'import "@preview/${1:package}:${2:0.1.0}": ${3:*}', "Import a Typst Universe package"],
-  ["import based", 'import "@preview/based:0.2.0": base64', "Base64 decoding for embedded images"],
   ["include file", 'include "${1:chapter.typ}"', "Include another .typ file"],
   ["for loop", "for ${1:item} in ${2:items} [\n  ${3:#item}\n]", "Loop"],
   ["if", "if ${1:cond} [\n  ${2:yes}\n] else [\n  ${3:no}\n]", "Conditional"],
@@ -72,7 +71,7 @@ const PATH_CALLS = {
   read: /./, json: /\.json$/i, csv: /\.(csv|tsv)$/i, yaml: /\.ya?ml$/i, toml: /\.toml$/i, xml: /\.xml$/i, cbor: /\.cbor$/i,
 };
 
-export function registerTypst(monaco, { listFiles }) {
+export function registerTypst(monaco, { listFiles, packages = () => [] }) {
   monaco.languages.register({ id: "typst", extensions: [".typ"], aliases: ["Typst"] });
 
   monaco.languages.setLanguageConfiguration("typst", {
@@ -131,10 +130,17 @@ export function registerTypst(monaco, { listFiles }) {
         const typed = call[2];
         const range = new monaco.Range(position.lineNumber, position.column - typed.length, position.lineNumber, position.column);
         const filter = PATH_CALLS[call[1]];
+        const pkgs = call[1] === "import" && (typed === "" || typed.startsWith("@"))
+          ? packages().map((p, i) => ({
+            label: `@preview/${p.name}:${p.version}`, kind: K.Module, insertText: `@preview/${p.name}:${p.version}`, range,
+            detail: p.requested ? "built in" : "built in (used by another package)", documentation: p.description,
+            sortText: (p.requested ? "0" : "1") + String(i).padStart(3, "0"),
+          }))
+          : [];
         return {
-          suggestions: listFiles().filter((p) => filter.test(p)).map((p) => ({
-            label: p, kind: K.File, insertText: p, range, detail: "project file",
-          })),
+          suggestions: [...pkgs, ...listFiles().filter((p) => filter.test(p)).map((p) => ({
+            label: p, kind: K.File, insertText: p, range, detail: "project file", sortText: "2" + p,
+          }))],
         };
       }
       // After '#': functions, keywords and snippets.
@@ -145,6 +151,11 @@ export function registerTypst(monaco, { listFiles }) {
         ...FUNCS.map(([label, body, doc]) => ({ label, kind: K.Function, insertText: body, insertTextRules: R, documentation: doc, range })),
         ...SNIPPETS.map(([label, body, doc]) => ({ label, kind: K.Snippet, insertText: body, insertTextRules: R, documentation: doc, range, sortText: "~" + label })),
         ...KEYWORDS.map((k) => ({ label: k, kind: K.Keyword, insertText: k, range, sortText: "~~" + k })),
+        ...packages().filter((p) => p.requested).map((p) => ({
+          label: `import ${p.name}`, kind: K.Module, range, sortText: "~import " + p.name,
+          insertText: `import "@preview/${p.name}:${p.version}": \${1:*}`, insertTextRules: R,
+          documentation: `${p.description} (built in, works offline)`,
+        })),
       ];
       return { suggestions: afterHash || /[(,:]\s*$/.test(line.slice(0, word.startColumn - 1)) ? suggestions : suggestions.filter((s) => s.kind !== K.Keyword) };
     },

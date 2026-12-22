@@ -4,7 +4,8 @@ import * as store from "./store.js";
 import { makeZip, readZip, packText, unpackText } from "./zip.js";
 import { prepareImage, toBase64, embedEdits, isImageFile } from "./images.js";
 import { registerTypst, typstTheme } from "./typst-lang.js";
-import { ManimRunner, QUALITY, scenesInSource, wanimNames, buildShareHash, decodeShareHash } from "./manim.js";
+import { ManimRunner, QUALITY, scenesInSource, wanimNames, numpyNames, PHYSICS_NAMES, buildShareHash, decodeShareHash } from "./manim.js";
+import { importLine, exampleFor, importInsertLine, universeUrl } from "./packages.js";
 
 const APP_BASE = new URL("./", import.meta.url).href;
 self.MonacoEnvironment = { getWorker: () => new Worker(new URL("./editor.worker.js", import.meta.url), { type: "module" }) };
@@ -52,6 +53,105 @@ class MyScene(Scene):
         self.play(FadeIn(formula, shift=UP))
         self.wait()
 `,
+  slides: `#import "@preview/touying:0.8.1": *
+#import themes.metropolis: *
+#import "@preview/cetz:0.5.3"
+#import "@preview/fletcher:0.6.0" as fletcher: diagram, node, edge
+
+#show: metropolis-theme.with(
+  aspect-ratio: "16-9",
+  footer: self => self.info.institution,
+  config-info(
+    title: [My talk],
+    subtitle: [Made with Typst and Touying],
+    author: [Your name],
+    date: datetime.today(),
+    institution: [Your organization],
+  ),
+)
+#set text(font: "Fira Sans", weight: "light", size: 20pt)
+#show math.equation: set text(font: "Fira Math")
+
+#title-slide()
+
+= Introduction
+
+== Step by step
+
+Things can appear #pause one click at a time.
+
+#pause
+
+- *Export → PowerPoint* makes a .pptx
+- Every step becomes its own slide
+
+#speaker-note[
+  Speaker notes go into the PowerPoint file too.
+]
+
+== A diagram
+
+#align(center + horizon, diagram(
+  node-stroke: 1pt,
+  node-inset: 14pt,
+  spacing: 5em,
+  node((0, 0), [Write], corner-radius: 4pt),
+  edge("-|>"),
+  node((1, 0), [Compile], corner-radius: 4pt),
+  edge("-|>"),
+  node((2, 0), [Present], corner-radius: 4pt),
+))
+
+== A drawing
+
+#align(center + horizon, cetz.canvas(length: 1.5cm, {
+  import cetz.draw: *
+  circle((0, 0), radius: 1.6, fill: rgb("#eb811b").lighten(70%), stroke: none)
+  line((-2.6, 0), (2.6, 0), mark: (end: ">"))
+  line((0, -2), (0, 2), mark: (end: ">"))
+  content((1.6, 1.6), $e^(i theta)$)
+}))
+
+#focus-slide[
+  Questions?
+]
+`,
+  physics: `from manim import *
+from manim_physics import *
+
+
+class FallingShapes(SpaceScene):
+    def construct(self):
+        walls = VGroup(
+            Line([-4, -3.5, 0], [4, -3.5, 0]),
+            Line([-4, -3.5, 0], [-4, 3.5, 0]),
+            Line([4, -3.5, 0], [4, 3.5, 0]),
+        )
+        circle = Circle(radius=0.6).set_fill(RED, 1).shift(UP + RIGHT)
+        square = Square(side_length=1).rotate(PI / 4).set_fill(YELLOW_A, 1).shift(UP * 3)
+        self.add(walls)
+        self.play(DrawBorderThenFill(circle), DrawBorderThenFill(square))
+        self.make_rigid_body(circle, square)
+        self.make_static_body(walls)
+        self.wait(4)
+
+
+class Pendulums(SpaceScene):
+    def construct(self):
+        pendulum = MultiPendulum(RIGHT, LEFT)
+        self.add(pendulum)
+        self.make_rigid_body(*pendulum.bobs)
+        pendulum.start_swinging()
+        self.add(TracedPath(pendulum.bobs[-1].get_center, stroke_color=BLUE))
+        self.wait(6)
+
+
+class Fields(Scene):
+    def construct(self):
+        charges = [Charge(-1, LEFT + DOWN), Charge(2, RIGHT + DOWN), Charge(-1, UP)]
+        self.add(ElectricField(*charges), *charges)
+        self.wait()
+`,
   bib: `@article{example,
   title = {An Example Article},
   author = {Doe, Jane},
@@ -68,8 +168,26 @@ let tabs = [];
 let active = null;
 const viewStates = new Map();
 
+// ------------------------------------------------------------------ built-in packages & fonts
+// packages/index.json: Typst packages shipped with the app (works offline).
+// fonts/extra/index.json: fonts loaded only when a document names them.
+const shipped = { packages: [], fonts: {}, typst: "" };
+const shippedReady = Promise.all([
+  fetch(APP_BASE + "packages/index.json").then((r) => (r.ok ? r.json() : null)).then((d) => { shipped.packages = d?.packages ?? []; shipped.typst = d?.typst ?? ""; }).catch(() => {}),
+  fetch(APP_BASE + "fonts/extra/index.json").then((r) => (r.ok ? r.json() : null)).then((d) => { shipped.fonts = d?.families ?? {}; }).catch(() => {}),
+]);
+function typSources() {
+  return [...files].filter(([p]) => p.endsWith(".typ")).map(([, f]) => (f.model ? f.model.getValue() : f.text ?? ""));
+}
+function neededExtraFonts() {
+  const fams = Object.keys(shipped.fonts);
+  if (!fams.length) return [];
+  const text = typSources().join("\n").toLowerCase();
+  return fams.filter((f) => text.includes(f.toLowerCase())).flatMap((f) => shipped.fonts[f].map((file) => ({ family: f, url: `${APP_BASE}fonts/extra/${file}` })));
+}
+
 // ------------------------------------------------------------------ Monaco
-registerTypst(monaco, { listFiles: () => [...files.keys()] });
+registerTypst(monaco, { listFiles: () => [...files.keys()], packages: () => shipped.packages });
 monaco.editor.defineTheme("studio", { base: "vs-dark", inherit: true, rules: typstTheme, colors: { "editor.background": "#1e1e1e" } });
 const editor = monaco.editor.create($("editor"), {
   model: null, theme: "studio", automaticLayout: true, fontSize: 13.5, minimap: { enabled: false },
@@ -83,20 +201,23 @@ async function ensureManimCompletions() {
   if (manimCompletions) return;
   manimCompletions = true;
   try {
-    const names = await wanimNames();
+    const names = [...await wanimNames(), ...PHYSICS_NAMES];
+    const npNames = await numpyNames();
     const K = monaco.languages.CompletionItemKind;
     const SELF = ["play", "wait", "add", "remove", "clear", "next_slide", "bring_to_front", "bring_to_back", "add_foreground_mobject", "play_backwards"];
+    const SPACE_SCENE = ["make_rigid_body", "make_static_body", "stop_rigidity", "space"];
     monaco.languages.registerCompletionItemProvider("python", {
       triggerCharacters: ["."],
       provideCompletionItems(model, pos) {
         const word = model.getWordUntilPosition(pos);
         const range = new monaco.Range(pos.lineNumber, word.startColumn, pos.lineNumber, word.endColumn);
         const before = model.getLineContent(pos.lineNumber).slice(0, word.startColumn - 1);
-        if (/\bself\.$/.test(before)) return { suggestions: SELF.map((n) => ({ label: n, kind: K.Method, insertText: n, range })) };
+        if (/\bself\.$/.test(before)) return { suggestions: [...SELF, ...SPACE_SCENE].map((n) => ({ label: n, kind: K.Method, insertText: n, range })) };
+        if (/\bnp\.$/.test(before)) return { suggestions: npNames.map((n) => ({ label: n, kind: K.Function, insertText: n, range, detail: "numpy" })) };
         if (/\.$/.test(before)) return { suggestions: [] };
         return {
           suggestions: names.map((n) => ({
-            label: n, insertText: n, range, detail: "manim",
+            label: n, insertText: n, range, detail: PHYSICS_NAMES.includes(n) ? "manim_physics" : "manim",
             kind: /^[A-Z][A-Z0-9_]+$/.test(n) ? K.Constant : /^[A-Z]/.test(n) ? K.Class : K.Function,
           })),
         };
@@ -198,8 +319,9 @@ async function projectAction(act) {
   if (act === "project-new") {
     const name = prompt("Name for the new project:", "Untitled");
     if (!name?.trim()) return;
-    const kind = prompt("Start with:\n  1 = Typst document + Manim scene\n  2 = Typst document only\n  3 = Manim scene only", "1");
-    const initial = kind === "2" ? { "main.typ": TEMPLATES.typ } : kind === "3" ? { "scene.py": TEMPLATES.py } : undefined;
+    const kind = prompt("Start with:\n  1 = Typst document + Manim scene\n  2 = Typst document only\n  3 = Manim scene only\n  4 = Slides (Touying)\n  5 = Physics animation (manim_physics)", "1");
+    const initial = kind === "2" ? { "main.typ": TEMPLATES.typ } : kind === "3" ? { "scene.py": TEMPLATES.py }
+      : kind === "4" ? { "slides.typ": TEMPLATES.slides } : kind === "5" ? { "scene.py": TEMPLATES.physics } : undefined;
     const p = await createProject(name.trim(), initial);
     await openProject(p.id);
   } else if (act === "project-rename") {
@@ -499,10 +621,22 @@ const typst = {
       return r;
     });
   },
+  // Project font files, plus the built-in extra fonts (Fira…) a document names.
+  keyNow() {
+    const list = [...files].filter(([p, f]) => isFont(p) && f.blob);
+    return list.map(([p, f]) => p + ":" + f.blob.size).join("|") + "||" + [...new Set(neededExtraFonts().map((e) => e.family))].join("|");
+  },
   async fontsList() {
     const list = [...files].filter(([p, f]) => isFont(p) && f.blob);
-    this.fontsKey = list.map(([p, f]) => p + ":" + f.blob.size).join("|");
-    return Promise.all(list.map(async ([, f]) => new Uint8Array(await f.blob.arrayBuffer())));
+    const extra = neededExtraFonts();
+    this.fontsKey = this.keyNow();
+    this.extraFamilies = [...new Set(extra.map((e) => e.family))];
+    return [...await Promise.all(list.map(async ([, f]) => new Uint8Array(await f.blob.arrayBuffer()))), ...extra.map((e) => e.url)];
+  },
+  async ensureFonts() {
+    await this.ready; await shippedReady;
+    if (this.keyNow() === this.loadedFonts) return;
+    await this.fontsChanged(true);
   },
   async entry(path) {
     const f = files.get(path);
@@ -513,9 +647,8 @@ const typst = {
   },
   async resetProject() {
     if (!this.worker) this.start();
-    await this.ready;
-    const fonts = await this.fontsList();
-    if (this.fontsKey !== this.loadedFonts) { await this.call({ type: "fonts", fonts }); this.loadedFonts = this.fontsKey; }
+    await this.ready; await shippedReady;
+    if (this.keyNow() !== this.loadedFonts) await this.fontsChanged(true);
     const set = (await Promise.all([...files.keys()].filter((p) => !isFont(p)).map((p) => this.entry(p)))).filter(Boolean);
     await this.call({ type: "sync", set, remove: this.known ? [...this.known].filter((p) => !files.has(p)) : [] });
     this.known = new Set(files.keys());
@@ -524,14 +657,22 @@ const typst = {
   touch(path) { this.stale.add(path); },
   update(path) { if (!isFont(path)) this.stale.add(path); },
   remove(path) { this.stale.delete(path); this.ready?.then(() => this.call({ type: "sync", remove: [path] })); this.known?.delete(path); },
-  async fontsChanged() {
+  async fontsChanged(quiet = false) {
     await this.ready;
     const fonts = await this.fontsList();
     if (this.fontsKey === this.loadedFonts) return;
     await this.call({ type: "fonts", fonts });
     this.loadedFonts = this.fontsKey;
-    log("info", `Fonts reloaded (${fonts.length} from this project)`);
-    compileSoon();
+    const own = fonts.filter((f) => typeof f !== "string").length;
+    const what = [own ? `${own} from this project` : "", ...this.extraFamilies].filter(Boolean).join(", ");
+    if (what) log("info", `Fonts loaded: ${what}`);
+    if (!quiet) compileSoon();
+  },
+  async query(selector, field) {
+    await this.flush();
+    const r = await this.call({ type: "query", main: project.main, selector, field });
+    if (!r.ok) throw new Error(r.error);
+    return r.value;
   },
   async flush() {
     await this.ready;
@@ -559,6 +700,7 @@ async function compileNow() {
   $("typst-pages").classList.add("stale");
   setStatus("Compiling…", "busy");
   try {
+    await typst.ensureFonts();
     const res = await typst.compile("vector");
     if (!res.ok) throw new Error(res.error);
     showDiagnostics(res.diagnostics);
@@ -575,7 +717,17 @@ async function compileNow() {
 }
 
 let lastDiagKey = "";
+function packageHints(d) {
+  const m = /searched for @preview\/([\w-]+):([\d.]+)|@preview\/([\w-]+):([\d.]+)/.exec(d.message);
+  if (!m || !/package|download|registry|network|not found/i.test(d.message)) return;
+  const name = m[1] ?? m[3];
+  const have = shipped.packages.filter((p) => p.name === name).map((p) => `@preview/${p.name}:${p.version}`);
+  d.hints = [...(d.hints ?? []), have.length
+    ? `built in (works offline): ${have.join(", ")}. Use that version, or connect to the internet for others.`
+    : `${name} isn't built into Studio and packages.typst.org couldn't be reached. To build it in, add it to apps/studio/packages.txt.`];
+}
 function showDiagnostics(diags) {
+  for (const d of diags) if (d.severity === "error") packageHints(d);
   const byPath = new Map();
   for (const d of diags) {
     if (d.package || !d.start) continue;
@@ -649,6 +801,8 @@ $("opt-maxdim").value = String(prefs.get("maxdim", 1600));
 $("opt-maxdim").addEventListener("change", (e) => prefs.set("maxdim", +e.target.value));
 $("opt-dpi").value = String(prefs.get("dpi", 2));
 $("opt-dpi").addEventListener("change", (e) => prefs.set("dpi", +e.target.value));
+$("opt-pptx-vector").checked = prefs.get("pptx-vector", false);
+$("opt-pptx-vector").addEventListener("change", (e) => prefs.set("pptx-vector", e.target.checked));
 
 async function exportAs(kind) {
   if (!project.main) { toast("There's no .typ file to export"); return; }
@@ -661,41 +815,205 @@ async function exportAs(kind) {
     setStatus(`PDF saved (${kb(res.pdf.byteLength)})`, "ok");
     return;
   }
-  if (!lastSvg) await compileNow();
+  while (compiling) await new Promise((r) => setTimeout(r, 50));
+  await compileNow();
   if (!lastSvg) { toast("Fix the errors first"); return; }
-  const svg = sanitizeSvg(lastSvg);
   if (kind === "svg") {
     let text = lastSvg.replace(/<script\b[\s\S]*?<\/script>/gi, "");
     if (new DOMParser().parseFromString(text, "image/svg+xml").querySelector("parsererror")) {
+      const svg = sanitizeSvg(lastSvg);
       svg.querySelectorAll("foreignObject").forEach((n) => n.remove());
       text = new XMLSerializer().serializeToString(svg);
     }
     download(new Blob([text], { type: "image/svg+xml" }), base + ".svg");
     return;
   }
-  // PNG: one image per page, cropped from the document SVG.
-  svg.querySelectorAll("foreignObject").forEach((n) => n.remove());   // text layer would taint the canvas
-  const pages = [...svg.querySelectorAll("g.typst-page")];
-  const scale = prefs.get("dpi", 2);
-  const out = [];
-  setStatus("Rendering pages…", "busy");
-  for (let i = 0; i < pages.length; i++) {
-    const g = pages[i];
-    const y = +(/translate\(\s*[-\d.]+[\s,]+([-\d.]+)/.exec(g.getAttribute("transform"))?.[1] ?? 0);
-    const w = +g.dataset.pageWidth, h = +g.dataset.pageHeight;
-    svg.setAttribute("viewBox", `0 ${y} ${w} ${h}`);
-    svg.setAttribute("width", w * scale); svg.setAttribute("height", h * scale);
-    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml" }));
-    const img = new Image(); img.src = url; await img.decode(); URL.revokeObjectURL(url);
-    const c = Object.assign(document.createElement("canvas"), { width: Math.round(w * scale), height: Math.round(h * scale) });
-    const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
-    const blob = await new Promise((r) => c.toBlob(r, "image/png"));
-    out.push({ path: `${base}-page-${String(i + 1).padStart(2, "0")}.png`, bytes: new Uint8Array(await blob.arrayBuffer()) });
+  const pages = splitPages(lastSvg);
+  if (kind === "png") {
+    const scale = prefs.get("dpi", 2);
+    const out = [];
+    for (let i = 0; i < pages.length; i++) {
+      setStatus(`Rendering page ${i + 1} of ${pages.length}…`, "busy");
+      out.push({ path: `${base}-page-${String(i + 1).padStart(2, "0")}.png`, bytes: await rasterize(pages[i], scale) });
+    }
+    if (out.length === 1) download(new Blob([out[0].bytes], { type: "image/png" }), `${base}.png`);
+    else download(makeZip(out), `${base}-pages.zip`);
+    setStatus(`${out.length} page${out.length > 1 ? "s" : ""} exported`, "ok");
+    return;
   }
-  if (out.length === 1) download(new Blob([out[0].bytes], { type: "image/png" }), `${base}.png`);
-  else download(makeZip(out), `${base}-pages.zip`);
-  setStatus(`${out.length} page${out.length > 1 ? "s" : ""} exported`, "ok");
+  if (kind === "pptx") {
+    try {
+      const notes = await speakerNotes(pages.length);
+      const vector = prefs.get("pptx-vector", false);
+      const slides = [];
+      for (let i = 0; i < pages.length; i++) {
+        setStatus(`Rendering slide ${i + 1} of ${pages.length}…`, "busy");
+        const pg = pages[i];
+        slides.push({ w: pg.w, h: pg.h, svg: pg.svg, notes: notes[i] ?? "", alt: pg.text.slice(0, 900) || `Slide ${i + 1}`,
+          png: vector ? null : await rasterize(pg, 2560 / pg.w) });
+      }
+      setStatus("Making the PowerPoint file…", "busy");
+      const { buildPptx } = await import(new URL("./pptx.js", import.meta.url).href);
+      const blob = await buildPptx({ slides, title: project.name, vector });
+      download(blob, base + ".pptx");
+      const withNotes = notes.filter(Boolean).length;
+      setStatus(`PowerPoint saved: ${slides.length} slide${slides.length > 1 ? "s" : ""}${withNotes ? `, ${withNotes} with notes` : ""} (${kb(blob.size)})`, "ok");
+    } catch (e) { setStatus("PowerPoint export failed", "err"); log("error", "PowerPoint export: " + (e?.message ?? e)); console.error(e); }
+  }
 }
+
+// The document SVG, one standalone SVG per page: the page's own drawing plus
+// only the shared definitions (glyphs, clip paths, images) it uses.
+function splitPages(svgText) {
+  const doc = sanitizeSvg(svgText);
+  const ns = "http://www.w3.org/2000/svg";
+  const defs = [...doc.children].filter((n) => !n.matches("g.typst-page"));
+  const byId = new Map();
+  for (const d of defs) for (const el of [d, ...d.querySelectorAll("[id]")]) if (el.id) byId.set(el.id, el);
+  const refsIn = (el) => {
+    const ids = new Set();
+    const html = el.outerHTML;
+    for (const m of html.matchAll(/(?:href="#|url\(#)([^")]+)/g)) ids.add(m[1]);
+    return ids;
+  };
+  return [...doc.querySelectorAll("g.typst-page")].map((g) => {
+    const w = +g.dataset.pageWidth, h = +g.dataset.pageHeight;
+    const text = [...g.querySelectorAll("foreignObject")].map((f) => f.textContent).join(" ").replace(/\s+/g, " ").trim();
+    const page = g.cloneNode(true);
+    page.querySelectorAll("foreignObject").forEach((n) => n.remove());
+    page.setAttribute("transform", "translate(0, 0)");
+    // Definitions the page uses, and the ones those use.
+    const keep = new Set(), todo = [...refsIn(page)];
+    while (todo.length) {
+      const id = todo.pop();
+      if (keep.has(id) || !byId.has(id)) continue;
+      keep.add(id);
+      todo.push(...refsIn(byId.get(id)));
+    }
+    const out = document.createElementNS(ns, "svg");
+    out.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:xlink", "http://www.w3.org/1999/xlink");
+    out.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    out.setAttribute("width", `${w}pt`); out.setAttribute("height", `${h}pt`);
+    for (const d of defs) {
+      if (d.tagName.toLowerCase() === "style") { out.append(d.cloneNode(true)); continue; }
+      if (d.tagName.toLowerCase() !== "defs") { if (!d.id || keep.has(d.id)) out.append(d.cloneNode(true)); continue; }
+      const nd = d.cloneNode(false);
+      for (const c of d.children) if (!c.id || keep.has(c.id)) nd.append(c.cloneNode(true));
+      if (nd.childElementCount) out.append(nd);
+    }
+    out.append(page);
+    return { w, h, text, svg: new XMLSerializer().serializeToString(out) };
+  });
+}
+async function rasterize(page, scale) {
+  const W = Math.round(page.w * scale), H = Math.round(page.h * scale);
+  const sized = page.svg.replace(/width="[^"]*pt" height="[^"]*pt"/, `width="${W}" height="${H}"`);
+  const url = URL.createObjectURL(new Blob([sized], { type: "image/svg+xml" }));
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const c = Object.assign(document.createElement("canvas"), { width: W, height: H });
+    const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.drawImage(img, 0, 0, W, H);
+    const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+    return new Uint8Array(await blob.arrayBuffer());
+  } finally { URL.revokeObjectURL(url); }
+}
+// Speaker notes per page, from Touying's or Polylux's pdfpc metadata.
+async function speakerNotes(count) {
+  const notes = new Array(count).fill("");
+  const add = (idx, note) => { if (note && idx >= 0 && idx < count) notes[idx] = notes[idx] ? notes[idx] + "\n\n" + note : note; };
+  try {
+    const files = await typst.query("<pdfpc-file>", "value");
+    const pages = files?.[0]?.pages;
+    if (Array.isArray(pages) && pages.length) {
+      // A slide's steps (#pause) are pages with overlay > 0 after its first page:
+      // each of them gets the slide's notes.
+      const groups = [];
+      for (const pg of [...pages].sort((a, b) => a.idx - b.idx)) {
+        if (!groups.length || !(pg.overlay > 0)) groups.push([]);
+        groups.at(-1).push(pg);
+      }
+      for (const g of groups) {
+        const text = [...new Set(g.map((pg) => pg.note).filter(Boolean))].join("\n\n");
+        for (const pg of g) add(pg.idx, text);
+      }
+      return notes;
+    }
+  } catch { /* no touying */ }
+  try {
+    const items = await typst.query("<pdfpc>", "value");
+    if (Array.isArray(items) && items.length) {
+      let idx = -1;
+      const starts = [];
+      for (const it of items) {
+        if (it?.t === "Idx") { idx = +it.v; starts.push(idx); }
+        else if (it?.t === "Note") add(idx, typeof it.v === "string" ? it.v : JSON.stringify(it.v));
+      }
+      // A slide's note covers all its steps (pages) until the next slide starts.
+      for (let i = 1; i < count; i++) if (!starts.includes(i) && !notes[i]) notes[i] = notes[i - 1];
+    }
+  } catch { /* no notes */ }
+  return notes;
+}
+
+// ------------------------------------------------------------------ built-in packages dialog
+async function showPackages() {
+  await shippedReady;
+  const dlg = $("packages"), list = $("packages-list");
+  const filter = $("packages-filter");
+  const render = () => {
+    const q = filter.value.trim().toLowerCase();
+    list.replaceChildren(...shipped.packages.filter((p) => p.requested && (!q || (p.name + " " + p.description).toLowerCase().includes(q))).map((p) => {
+      const li = document.createElement("li");
+      li.innerHTML = `<div class="pk-head"><b class="pk-name"></b> <code class="pk-ver"></code> <a class="pk-doc" target="_blank" rel="noopener">docs ↗</a></div><div class="pk-desc"></div><div class="pk-actions"><button type="button" data-pk="import">Insert import</button></div>`;
+      li.querySelector(".pk-name").textContent = p.name;
+      li.querySelector(".pk-ver").textContent = p.version;
+      li.querySelector(".pk-doc").href = universeUrl(p.name);
+      li.querySelector(".pk-desc").textContent = p.description;
+      if (exampleFor(p)) {
+        const b = document.createElement("button"); b.type = "button"; b.dataset.pk = "example"; b.textContent = "Insert example";
+        li.querySelector(".pk-actions").append(b);
+      }
+      li.addEventListener("click", (e) => {
+        const act = e.target.closest("[data-pk]")?.dataset.pk;
+        if (act) { dlg.close(); insertPackage(p, act === "example"); }
+      });
+      return li;
+    }));
+    const others = shipped.packages.filter((p) => !p.requested).length;
+    $("packages-note").textContent = `${shipped.packages.filter((p) => p.requested).length} packages built in for Typst ${shipped.typst}` + (others ? ` (plus ${others} they use)` : "") + ". Any other package loads from packages.typst.org when it can be reached.";
+  };
+  filter.oninput = render;
+  render();
+  dlg.showModal();
+  filter.focus();
+}
+function insertPackage(p, withExample) {
+  const target = active?.endsWith(".typ") ? active : project.main;
+  if (!target) { toast("Create a .typ file first"); return; }
+  openFile(target);
+  const model = files.get(target).model ?? modelFor(target);
+  const line = importLine(p);
+  const lines = model.getLinesContent();
+  const already = lines.some((l) => l.includes(`"@preview/${p.name}:`));
+  const edits = [];
+  if (!already) {
+    const at = importInsertLine(lines);
+    edits.push({ range: new monaco.Range(at, 1, at, 1), text: line + "\n", forceMoveMarkers: true });
+  }
+  if (withExample) {
+    const pos = editor.getPosition() ?? new monaco.Position(model.getLineCount(), 1);
+    const cur = model.getLineContent(pos.lineNumber);
+    const text = (cur.trim() ? "\n" : "") + exampleFor(p);
+    const at = cur.trim() ? new monaco.Position(pos.lineNumber, model.getLineMaxColumn(pos.lineNumber)) : pos;
+    edits.push({ range: new monaco.Range(at.lineNumber, at.column, at.lineNumber, at.column), text, forceMoveMarkers: true });
+  }
+  if (!edits.length) { toast(`${p.name} is already imported`); return; }
+  editor.executeEdits("insert-package", edits);
+  editor.pushUndoStop();
+  editor.focus();
+  toast(already ? `Inserted the ${p.name} example` : `Imported ${p.name} ${p.version}`);
+}
+$("typst-packages").addEventListener("click", () => showPackages());
 
 // ------------------------------------------------------------------ images into Typst
 async function embedImages(list, position, { atEnd = false } = {}) {
@@ -927,6 +1245,7 @@ document.addEventListener("click", (e) => {
   else if (act === "file-new") newFile();
   else if (act === "file-upload") $("upload-input").click();
   else if (act === "shortcuts") $("shortcuts").showModal();
+  else if (act === "packages") showPackages();
 });
 
 // Keyboard
@@ -982,4 +1301,4 @@ editor.addAction({
   },
 });
 
-window.__studio = { monaco, editor, files, typst, manim, compileNow, runManim, embedImages, openFile, get project() { return project; } };
+window.__studio = { monaco, editor, files, typst, manim, compileNow, runManim, embedImages, openFile, exportAs, splitPages, speakerNotes, shipped, insertPackage, get project() { return project; } };

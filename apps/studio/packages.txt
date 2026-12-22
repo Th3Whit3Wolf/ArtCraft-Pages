@@ -1,0 +1,35 @@
+# Typst packages shipped with Studio, so they work offline and behind
+# firewalls that block packages.typst.org. One per line: a name, or
+# name:version to pin one. Without a version, the newest version that works
+# with Studio's Typst is used. Packages these import are added automatically.
+# Others still load from packages.typst.org when it can be reached.
+
+# Base64 images (Studio's image embedding uses it)
+based
+
+# Slides
+touying          # presentations: themes, #pause animations, speaker notes
+polylux          # presentations, simpler
+pinit            # point at things on a slide with arrows
+numbly           # heading numbering (touying's examples use it)
+
+# Drawing, diagrams and plots
+cetz             # drawing (like TikZ)
+cetz-plot        # plots and charts for cetz
+fletcher         # arrow diagrams and flowcharts
+lilaq            # data plots
+timeliney        # Gantt charts and timelines
+
+# Code
+codly            # nicer code blocks
+codly-languages  # language icons and names for codly
+
+# Boxes and theorems
+showybox         # colourful boxes
+gentle-clues     # callouts: tip, warning, info…
+theorion         # theorems, definitions, proofs
+
+# Science
+physica          # physics and math notation
+unify            # numbers and SI units
+mitex            # write LaTeX math in Typst
