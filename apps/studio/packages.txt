@@ -19,6 +19,7 @@ cetz-plot        # plots and charts for cetz
 fletcher         # arrow diagrams and flowcharts
 lilaq            # data plots
 timeliney        # Gantt charts and timelines
+merman           # Mermaid diagrams
 
 # Code
 codly            # nicer code blocks
@@ -33,3 +34,7 @@ theorion         # theorems, definitions, proofs
 physica          # physics and math notation
 unify            # numbers and SI units
 mitex            # write LaTeX math in Typst
+
+
+# Misc
+Conch            # Shell simulator
