@@ -2,7 +2,7 @@ name: Build ArtCraft web apps site
 
 on:
   schedule:
-  - cron: "17 9 * * *" # daily, 09:17 UTC
+    - cron: "17 9 * * *"   # daily, 09:17 UTC
   workflow_dispatch:
     inputs:
       prereleases:
@@ -10,13 +10,13 @@ on:
         type: boolean
         default: false
   push:
-    branches: [ main ]
+    branches: [main]
     paths:
-    - "scripts/**"
-    - "apps/**"
-    - "assets/**"
-    - "extra-apps.json"
-    - ".github/workflows/pages.yml"
+      - "scripts/**"
+      - "apps/**"
+      - "assets/**"
+      - "extra-apps.json"
+      - ".github/workflows/pages.yml"
 
 permissions:
   contents: read
@@ -31,62 +31,117 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
-    - uses: actions/setup-python@v6
-      with:
-        python-version: "3.12"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
 
-    # Keeps already-downloaded apps between runs so unchanged versions are skipped.
-    - name: Restore previous build
-      uses: actions/cache@v4
-      with:
-        path: site
-        key: artcraft-site-${{ github.run_id }}
-        restore-keys: artcraft-site-
+      # Keeps already-downloaded apps between runs so unchanged versions are skipped.
+      - name: Restore previous build
+        uses: actions/cache@v4
+        with:
+          path: site
+          key: artcraft-site-${{ github.run_id }}
+          restore-keys: artcraft-site-
 
-    # Gives the site's base path (e.g. /ArtCraft-Pages), needed by apps built from source.
-    - id: pages
-      uses: actions/configure-pages@v5
+      # Gives the site's base path (e.g. /ArtCraft-Pages), needed by apps built from source.
+      - id: pages
+        uses: actions/configure-pages@v5
 
-    - uses: actions/setup-node@v5
-      with:
-        node-version: "22"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
 
-    # --- Studio: Typst + Manim (Wanim) editor, built from source --------
-    - name: Find latest Wanim commit
-      id: wanim
-      run: |
-        echo "sha=$(git ls-remote https://github.com/Acfboy/Wanim HEAD | cut -f1)" >> "$GITHUB_OUTPUT"
-        echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"   # refresh Typst packages monthly
+      # --- Studio: Typst + Manim (Wanim) editor, built from source --------
+      - name: Find latest Wanim commit
+        id: wanim
+        run: |
+          echo "sha=$(git ls-remote https://github.com/Acfboy/Wanim HEAD | cut -f1)" >> "$GITHUB_OUTPUT"
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"   # refresh Typst packages monthly
+          echo "fork=$(git ls-remote https://github.com/TJC-LP/typst refs/heads/develop | cut -f1)" >> "$GITHUB_OUTPUT"   # PowerPoint exporter
 
-    - name: Restore Studio build
-      id: studio-cache
-      uses: actions/cache@v4
-      with:
-        path: build/studio
-        key: studio-${{ steps.wanim.outputs.sha }}-${{ steps.wanim.outputs.month }}-${{ hashFiles('scripts/build_studio.sh', 'scripts/studio_packages.py', 'scripts/patch_rapydscript.py', 'apps/studio/**') }}
+      - name: Restore Studio build
+        id: studio-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/studio
+            build/studio-single
+          key: studio-${{ steps.wanim.outputs.sha }}-${{ steps.wanim.outputs.fork }}-${{ steps.wanim.outputs.month }}-${{ hashFiles('scripts/build_studio.sh', 'scripts/studio_packages.py', 'scripts/patch_rapydscript.py', 'scripts/build_studio_single.py', 'apps/studio/**') }}
 
-    - name: Build Studio
-      if: steps.studio-cache.outputs.cache-hit != 'true'
-      continue-on-error: true # a broken upstream build shouldn't block the other apps
-      run: bash scripts/build_studio.sh build/studio "${{ steps.wanim.outputs.sha }}"
+      # The editable PowerPoint export is Rust (the TJC-LP Typst fork),
+      # compiled to WebAssembly. Its compile cache is kept between runs.
+      - name: Restore Rust cache
+        if: steps.studio-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/wasm-bindgen
+            apps/studio/pptx-wasm/target
+          key: pptx-wasm-${{ steps.wanim.outputs.fork }}-${{ hashFiles('apps/studio/pptx-wasm/Cargo.*', 'apps/studio/pptx-wasm/src/**') }}
+          restore-keys: pptx-wasm-
 
-    - name: Build site
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-        # SolidCraft (~218 MB) is left out to stay under GitHub Pages' 1 GB limit.
-        # To leave out more apps, set the EXCLUDE_APPS repository variable
-        # (Settings > Secrets and variables > Actions > Variables), e.g. "lightcraft".
-        python scripts/build_site.py --org storytold --out site \
-          ${{ inputs.prereleases && '--prereleases' || '' }} \
+      - name: Set up Rust for WebAssembly
+        if: steps.studio-cache.outputs.cache-hit != 'true'
+        continue-on-error: true   # without it, Studio is built without the editable export
+        run: |
+          rustup target add wasm32-unknown-unknown
+          want="$(grep -A1 'name = "wasm-bindgen"' apps/studio/pptx-wasm/Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')"
+          if ! wasm-bindgen --version 2>/dev/null | grep -q " $want$"; then
+            cargo install wasm-bindgen-cli --version "$want" --locked --force
+          fi
+
+      - name: Build Studio
+        if: steps.studio-cache.outputs.cache-hit != 'true'
+        continue-on-error: true   # a broken upstream build shouldn't block the other apps
+        env:
+          STUDIO_SINGLE_HTML: build/studio-single/studio.html
+        run: bash scripts/build_studio.sh build/studio "${{ steps.wanim.outputs.sha }}"
+
+      # Studio as one HTML file (works from file://), downloadable from the run's page.
+      - name: Upload single-file Studio
+        if: hashFiles('build/studio-single/studio.html') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-single-file
+          path: build/studio-single/studio.html
+          compression-level: 0
+
+      # --- Sculta: a web editor around the Sculta 3D engine (npm: sculta-3d) ---
+      - name: Find latest Sculta release
+        id: sculta
+        run: echo "version=$(npm view sculta-3d version)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Sculta build
+        id: sculta-cache
+        uses: actions/cache@v4
+        with:
+          path: build/sculta
+          key: sculta-${{ steps.sculta.outputs.version }}-${{ hashFiles('scripts/build_sculta.sh', 'apps/sculta/**') }}
+
+      - name: Build Sculta
+        if: steps.sculta-cache.outputs.cache-hit != 'true'
+        continue-on-error: true   # a broken upstream release shouldn't block the other apps
+        run: bash scripts/build_sculta.sh build/sculta "${{ steps.sculta.outputs.version }}"
+
+      - name: Build site
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # SolidCraft (~218 MB) is left out to stay under GitHub Pages' 1 GB limit.
+          # To leave out more apps, set the EXCLUDE_APPS repository variable
+          # (Settings > Secrets and variables > Actions > Variables), e.g. "lightcraft".
+          python scripts/build_site.py --org storytold --out site \
+            ${{ inputs.prereleases && '--prereleases' || '' }} \
             --exclude craft-launcher craft-anything mailcraft ${{ vars.EXCLUDE_APPS }}
-        du -sh site
+          du -sh site
 
-    - uses: actions/upload-pages-artifact@v4
-      with:
-        path: site
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
 
   deploy:
     needs: build
@@ -95,5 +150,5 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-    - id: deployment
-      uses: actions/deploy-pages@v4
+      - id: deployment
+        uses: actions/deploy-pages@v4
