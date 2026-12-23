@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sculta</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <meta name="theme-color" content="#121826">
+</head>
+<body>
+  <header class="bar">
+    <span class="brand"><img src="icon.svg" alt="" width="22" height="22"> Sculta <small id="version"></small></span>
+    <div class="group">
+      <select id="script" title="Your scripts (saved in this browser)"></select>
+      <button type="button" class="icon" data-menu="script-menu" title="Script: new, rename, open, save, share">⋯</button>
+    </div>
+    <div class="group">
+      <button type="button" id="run" class="primary" title="Run (Ctrl/⌘+Enter)">▶ Run</button>
+      <label class="check" title="Run as you type"><input type="checkbox" id="auto" checked> Auto</label>
+    </div>
+    <div class="group">
+      <button type="button" data-menu="examples-menu">Examples ▾</button>
+      <button type="button" data-menu="export-menu">Export ▾</button>
+      <button type="button" id="help" title="The language reference">Reference</button>
+      <button type="button" class="icon" data-menu="settings-menu" title="Settings">⚙</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button type="button" data-tab="code" class="on">Code</button>
+    <button type="button" data-tab="view">Model</button>
+    <button type="button" data-tab="report">Report</button>
+  </nav>
+
+  <main id="layout" data-tab="code">
+    <section id="code-pane" class="pane"><div id="editor"></div></section>
+    <section id="view-pane" class="pane">
+      <div class="view-bar">
+        <div class="seg" id="view-mode">
+          <button type="button" data-view="3d" class="on">3D</button>
+          <button type="button" data-view="blueprint">Blueprint</button>
+          <button type="button" data-view="render">Render</button>
+        </div>
+        <span class="spacer"></span>
+        <span class="for-3d">
+          <button type="button" id="frame" title="Fit the model in view">Frame</button>
+          <label class="check"><input type="checkbox" id="wire"> Wire</label>
+          <label class="check"><input type="checkbox" id="grid" checked> Grid</label>
+        </span>
+        <span class="for-render" hidden>
+          <select id="render-view" title="View">
+            <option value="quad">4 views</option><option value="iso">Iso</option><option value="front">Front</option>
+            <option value="right">Right</option><option value="top">Top</option><option value="back">Back</option><option value="left">Left</option>
+          </select>
+          <select id="render-mode" title="Mode">
+            <option value="shaded">Shaded</option><option value="section">Section</option><option value="wire">Wire</option><option value="scale">Scale</option>
+          </select>
+        </span>
+      </div>
+      <div id="viewer" class="stage"></div>
+      <div id="picture" class="stage picture" hidden><img alt=""></div>
+      <div id="empty" class="empty">Run a script to see the model.</div>
+      <div id="busy" class="busy" hidden><span class="spin"></span> <span id="busy-text">Running…</span> <button type="button" id="stop">Stop</button></div>
+    </section>
+    <section id="report-pane" class="pane">
+      <div class="report-bar"><b>Report</b> <span id="status" class="status"></span><span class="spacer"></span>
+        <button type="button" id="lint" title="Craftsmanship checks and how parts touch">Lint</button></div>
+      <pre id="report"></pre>
+    </section>
+  </main>
+
+  <div id="script-menu" class="menu" hidden>
+    <button type="button" data-act="new">New script</button>
+    <button type="button" data-act="duplicate">Duplicate</button>
+    <button type="button" data-act="rename">Rename…</button>
+    <button type="button" data-act="delete">Delete</button>
+    <hr>
+    <button type="button" data-act="open">Open a .sculta file…</button>
+    <button type="button" data-act="save">Download as .sculta</button>
+    <button type="button" data-act="share">Copy share link</button>
+    <hr>
+    <button type="button" data-act="asset">Add a model file (for load)…</button>
+    <div id="assets" class="assets"></div>
+  </div>
+  <div id="examples-menu" class="menu" hidden></div>
+  <div id="export-menu" class="menu" hidden>
+    <button type="button" data-export="glb">GLB (3D scene)</button>
+    <button type="button" data-export="step">STEP (CAD)</button>
+    <button type="button" data-export="3mf">3MF (3D printing)</button>
+    <button type="button" data-export="stl">STL</button>
+    <button type="button" data-export="obj">OBJ</button>
+    <hr>
+    <button type="button" data-export="svg">Blueprint (SVG)</button>
+    <button type="button" data-export="png">Studio render (PNG)</button>
+    <button type="button" data-export="snapshot">This 3D view (PNG)</button>
+  </div>
+  <div id="settings-menu" class="menu" hidden>
+    <label>Unit <select id="unit"><option value="">from the script (default m)</option><option>mm</option><option>cm</option><option>m</option><option>in</option><option>ft</option></select></label>
+    <label>Notation <select id="dialect"><option value="pipe">Pipe (a | b)</option><option value="compact">Compact</option></select></label>
+    <label class="check"><input type="checkbox" id="strict" checked> Strict (undo steps that break the mesh)</label>
+    <p class="note">Sculta by <a href="https://github.com/wrong-nebula/sculta" target="_blank" rel="noopener">wrong-nebula</a>, GPL-3.0-or-later. The engine runs in your browser; scripts stay in this browser.</p>
+  </div>
+
+  <dialog id="reference">
+    <form method="dialog" class="dlg-head"><b>Sculta-Pipe reference</b>
+      <span class="seg" id="ref-topics"></span><span class="spacer"></span><button>Close</button></form>
+    <pre id="ref-text"></pre>
+  </dialog>
+  <input type="file" id="open-file" accept=".sculta,.txt,text/plain" hidden>
+  <input type="file" id="asset-file" accept=".glb,.gltf,.obj,.stl" multiple hidden>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

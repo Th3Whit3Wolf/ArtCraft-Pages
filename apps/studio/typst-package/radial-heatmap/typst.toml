@@ -1,0 +1,9 @@
+[package]
+name = "radial-heatmap"
+version = "0.1.0"
+entrypoint = "lib.typ"
+compiler = "0.13.0"
+authors = ["ArtCraft Pages Studio"]
+license = "MIT"
+description = "Circular (polar) heatmaps: values on rings and sectors, coloured with Typst's colour maps, with labels and a legend."
+categories = ["visualization"]

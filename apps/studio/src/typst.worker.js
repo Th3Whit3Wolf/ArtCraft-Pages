@@ -5,6 +5,8 @@
 //               { id, type: "fonts", fonts: [Uint8Array | url] } (project or extra fonts changed)
 //               { id, type: "compile", main, format: "vector" | "pdf" }
 //               { id, type: "query", main, selector, field? }   (e.g. speaker notes)
+//               { id, type: "packages-used" }    (the archives of every package compiled so far)
+//               { id, type: "snippet", text }    (Typst in Manim: a standalone document, as SVG)
 // Messages out: { id, ok: true, ...result } | { id, ok: false, error }
 //
 // Paths are project-relative ("main.typ", "img/a.png"); the compiler sees them
@@ -16,18 +18,37 @@ import { withAccessModel, withPackageRegistry } from "@myriaddreamin/typst.ts/op
 let base = "";               // URL of the app folder, ending in "/"
 let compiler = null;
 let renderer = null;
+let embedded = null;         // single-file build: { compiler, renderer, fonts, packages } from the page
 let projectFonts = [];       // Uint8Array[] (project fonts) and URLs (extra fonts the document names)
 const files = new Map();     // path -> { text } | { bytes }
+const pulled = new Map();    // "namespace/name-version" -> .tar.gz bytes, every package a compile used
 const enc = new TextEncoder();
 
 // Packages: the copies shipped with the site (./packages/) first, then
 // packages.typst.org. Typst asks synchronously, so this uses sync XHR (fine
-// in a worker).
+// in a worker). Two namespaces: @preview (Typst Universe) and @studio
+// (Studio's own packages, only shipped here).
 class LocalFirstRegistry extends FetchPackageRegistry {
+  resolve(spec, context) {
+    if (spec.namespace !== "preview" && spec.namespace !== "studio") return undefined;
+    const key = `${spec.namespace}/${spec.name}-${spec.version}`;
+    if (this.cache.has(key)) return this.cache.get(key)();
+    const data = this.pullPackageData(spec);
+    if (!data) return undefined;
+    const dir = `/@memory/fetch/packages/${spec.namespace}/${spec.name}/${spec.version}`;
+    const entries = [];
+    context.untar(data, (path, bytes, mtime) => entries.push([dir + "/" + path, bytes, new Date(mtime)]));
+    const write = () => { for (const [path, bytes, mtime] of entries) this.am.insertFile(path, bytes, mtime); return dir; };
+    this.cache.set(key, write);
+    return write();
+  }
   pullPackageData(spec) {
+    const key = `${spec.namespace}/${spec.name}-${spec.version}`;
+    const own = embedded?.packages?.[key];
+    if (own) { pulled.set(key, own); return own; }
     const urls = [
       `${base}packages/${spec.namespace}/${spec.name}-${spec.version}.tar.gz`,
-      `https://packages.typst.org/${spec.namespace}/${spec.name}-${spec.version}.tar.gz`,
+      ...(spec.namespace === "preview" ? [`https://packages.typst.org/preview/${spec.name}-${spec.version}.tar.gz`] : []),
     ];
     for (const url of urls) {
       try {
@@ -36,7 +57,9 @@ class LocalFirstRegistry extends FetchPackageRegistry {
         req.open("GET", url, false);
         req.send(null);
         if (req.status === 200 && typeof req.response === "string") {
-          return Uint8Array.from(req.response, (c) => c.charCodeAt(0) & 0xff);
+          const bytes = Uint8Array.from(req.response, (c) => c.charCodeAt(0) & 0xff);
+          pulled.set(key, bytes);
+          return bytes;
         }
       } catch { /* offline or blocked: try the next source */ }
     }
@@ -56,10 +79,12 @@ async function buildCompiler() {
   const am = new MemoryAccessModel();
   const c = createTypstCompiler();
   await c.init({
-    getModule: () => `${base}wasm/typst_ts_web_compiler_bg.wasm`,
+    getModule: () => embedded?.compiler ?? `${base}wasm/typst_ts_web_compiler_bg.wasm`,
     beforeBuild: [
       // Typst's standard text fonts, shipped with the site, plus project fonts.
-      loadFonts(projectFonts, { assets: ["text"], assetUrlPrefix: { text: `${base}fonts/`, _: `${base}fonts/` } }),
+      embedded
+        ? loadFonts([...embedded.fonts, ...projectFonts], { assets: false })
+        : loadFonts(projectFonts, { assets: ["text"], assetUrlPrefix: { text: `${base}fonts/`, _: `${base}fonts/` } }),
       withAccessModel(am),
       withPackageRegistry(new LocalFirstRegistry(am)),
     ],
@@ -71,7 +96,7 @@ async function buildCompiler() {
 async function ensureRenderer() {
   if (renderer) return renderer;
   const r = createTypstRenderer();
-  await r.init({ getModule: () => `${base}wasm/typst_ts_renderer_bg.wasm` });
+  await r.init({ getModule: () => embedded?.renderer ?? `${base}wasm/typst_ts_renderer_bg.wasm` });
   renderer = r;
   return r;
 }
@@ -124,6 +149,7 @@ self.onmessage = (event) => {
       let result = {};
       if (msg.type === "init") {
         base = msg.base;
+        embedded = msg.embedded ?? null;
         projectFonts = msg.fonts ?? [];
         await buildCompiler();
         result = { ready: true };
@@ -142,6 +168,14 @@ self.onmessage = (event) => {
         await buildCompiler();
       } else if (msg.type === "compile") {
         result = await compile(msg);
+      } else if (msg.type === "snippet") {
+        // Compiled at the project's root, so its files and packages work.
+        compiler.addSource("/__studio_snippet__.typ", msg.text);
+        const res = await compile({ main: "__studio_snippet__.typ", format: "vector" });
+        const errors = res.diagnostics.filter((d) => d.severity === "error");
+        result = { svg: errors.length ? null : res.svg, error: errors.length ? errors.map((d) => d.message).join("; ") : null };
+      } else if (msg.type === "packages-used") {
+        result = { packages: Object.fromEntries(pulled) };
       } else if (msg.type === "query") {
         // Compile in a snapshot of the world, then query it (typst.ts's own query() skips the compile).
         result = {

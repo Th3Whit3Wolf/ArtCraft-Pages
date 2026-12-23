@@ -130,9 +130,10 @@ export function registerTypst(monaco, { listFiles, packages = () => [] }) {
         const typed = call[2];
         const range = new monaco.Range(position.lineNumber, position.column - typed.length, position.lineNumber, position.column);
         const filter = PATH_CALLS[call[1]];
-        const pkgs = call[1] === "import" && (typed === "" || typed.startsWith("@"))
+        const spec = (p) => p.path ?? `@${p.namespace ?? "preview"}/${p.name}:${p.version}`;
+        const pkgs = call[1] === "import" && (typed === "" || typed.startsWith("@") || typed.startsWith("/."))
           ? packages().map((p, i) => ({
-            label: `@preview/${p.name}:${p.version}`, kind: K.Module, insertText: `@preview/${p.name}:${p.version}`, range,
+            label: spec(p), kind: K.Module, insertText: spec(p), range,
             detail: p.requested ? "built in" : "built in (used by another package)", documentation: p.description,
             sortText: (p.requested ? "0" : "1") + String(i).padStart(3, "0"),
           }))
@@ -153,7 +154,7 @@ export function registerTypst(monaco, { listFiles, packages = () => [] }) {
         ...KEYWORDS.map((k) => ({ label: k, kind: K.Keyword, insertText: k, range, sortText: "~~" + k })),
         ...packages().filter((p) => p.requested).map((p) => ({
           label: `import ${p.name}`, kind: K.Module, range, sortText: "~import " + p.name,
-          insertText: `import "@preview/${p.name}:${p.version}": \${1:*}`, insertTextRules: R,
+          insertText: p.path ? `import "${p.path}": \${1:${p.names}}` : `import "@${p.namespace ?? "preview"}/${p.name}:${p.version}": \${1:*}`, insertTextRules: R,
           documentation: `${p.description} (built in, works offline)`,
         })),
       ];

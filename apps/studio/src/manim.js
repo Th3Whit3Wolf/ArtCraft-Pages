@@ -4,8 +4,13 @@
 // numpy works out of the box (Wanim's numpy-ts facade). manim_physics is our
 // port (physics/manim_physics.py), run as a prelude when a scene imports it.
 import MANIM_PHYSICS from "./physics/manim_physics.py";
+import TYPST_MOBJECT from "./typst/typst_mobject.py";
 import * as physicsEngine from "./physics/engine.js";
+import { EMBEDDED, embeddedNames, embeddedText, embeddedUrl } from "./assets.js";
+import { usesTypst, rewriteTypstImports } from "./manim-typst.js";
+import { pickFrames } from "./manim-frames.js";
 
+export const TYPST_NAMES = ["Typst", "MathTypst"];
 export const PHYSICS_NAMES = ["Charge", "ElectricField", "Wire", "MagneticField", "Lens", "Ray", "SpaceScene", "Space",
   "Pendulum", "MultiPendulum", "RadialWave", "LinearWave", "StandingWave"];
 
@@ -50,11 +55,19 @@ async function load() {
     // Wanim's text fonts come from jsDelivr by default; use the copies shipped
     // with this app when they're there.
     const local = new URL("./wanim/fonts/", document.baseURI).href;
+    const have = EMBEDDED ? new Set(embeddedNames("wanim/fonts/")) : null;
     const urls = await Promise.all((wanim.DEFAULT_FONT_URLS ?? []).map(async (u) => {
-      const mine = local + u.split("/").pop();
+      const file = u.split("/").pop();
+      if (EMBEDDED) return have.has("wanim/fonts/" + file) ? embeddedUrl("wanim/fonts/" + file) : u;
+      const mine = local + file;
       return (await fetch(mine, { method: "HEAD" }).then((r) => r.ok, () => false)) ? mine : u;
     }));
     wanim.configure_fonts(urls.length ? urls : wanim.DEFAULT_FONT_URLS);
+    if (EMBEDDED && !window.RapydScript) {
+      const s = document.createElement("script");
+      s.textContent = await embeddedText("wanim/rapydscript.js");
+      document.head.append(s);
+    }
     await new Promise((resolve, reject) => {
       if (window.RapydScript) return resolve();
       const s = document.createElement("script");
@@ -83,11 +96,123 @@ export function scenesInSource(src) {
   return [...src.matchAll(/^class\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*:/gm)].filter((m) => /Scene/.test(m[2])).map((m) => m[1]);
 }
 
+// Studio's Python libraries for a scene: manim_physics if it's imported, the
+// Typst mobjects if it makes any. Both are a "prelude" compiled with the scene.
+function prepare(source, typst) {
+  const { source: noPhysics, physics } = rewritePhysicsImports(source);
+  const code = rewriteTypstImports(noPhysics);
+  const withTypst = !!typst && usesTypst(code);
+  const prelude = (withTypst ? TYPST_MOBJECT + "\n" : "") + (physics ? PRELUDE : "");
+  const options = !prelude ? {} : {
+    prelude, preludeName: "studio_prelude.py",
+    preludeNames: [...(withTypst ? TYPST_NAMES : []), ...(physics ? PHYSICS_NAMES : [])],
+    globals: { ...(physics && { __mp_engine: physicsEngine }), ...(withTypst && { __studio_typst: typst }) },
+  };
+  return { code, options, withTypst };
+}
+
+let hiddenBox = null;
+function offscreenCanvas() {
+  if (!hiddenBox) {
+    hiddenBox = document.createElement("div");
+    hiddenBox.style.cssText = "position:fixed;left:-10000px;top:0;width:10px;height:10px;overflow:hidden;visibility:hidden";
+    document.body.append(hiddenBox);
+  }
+  const c = document.createElement("canvas");
+  hiddenBox.replaceChildren(c);
+  return c;
+}
+
 export class ManimRunner {
-  constructor({ canvas, onStatus, onLog, onScenes, onRecording, onSaved }) {
-    Object.assign(this, { canvas, onStatus, onLog, onScenes, onRecording, onSaved });
+  constructor({ canvas, onStatus, onLog, onScenes, onRecording, onSaved, typst }) {
+    Object.assign(this, { canvas, onStatus, onLog, onScenes, onRecording, onSaved, typst });
     this.current = null;      // { abort, promise, recorder }
     this.controller = null;   // wanim navigation: next / previous / replay / restart
+  }
+
+  // Typst mobjects: run the scene once quickly (animations skipped, nothing
+  // drawn) to collect the Typst it makes, then compile it all.
+  async typesetTypst(prepared, sceneName, quality) {
+    if (!prepared.withTypst) return;
+    const { py2js, wanim } = await load();
+    const config = wanim.config;
+    const saved = config.save_last_frame;
+    config.save_last_frame = true;
+    try {
+      await py2js.runPythonOnCanvas(prepared.code, offscreenCanvas(), {
+        ...prepared.options, quality, sceneName: sceneName || undefined, mode: "normal",
+        realtime: false, drawFrames: false, recordFrames: false,
+      });
+    } catch (e) { console.debug("Typst dry run:", e?.message ?? e); /* the real run reports errors */ } finally {
+      config.save_last_frame = saved;
+      if (quality) wanim.apply_quality(quality);
+    }
+    if (this.typst.pending) {
+      this.onStatus("Typesetting Typst…", "busy");
+      await this.typst.fill();
+    }
+  }
+
+  /**
+   * Render a scene off screen, as fast as it computes (for Manim in Typst).
+   * Returns { frames, meta, wanim, raster, pick(what) }: pick gives MJSON
+   * frames (drawn as SVG by the caller), or PNG bytes if the scene can't be
+   * recorded as vectors (images, point clouds) or raster is asked for.
+   */
+  async renderOffscreen({ source, sceneName, quality = "-qm", raster = false, wants = [] }) {
+    const { py2js, wanim } = await load();
+    const prepared = prepare(source, this.typst);
+    await this.typesetTypst(prepared, sceneName, quality);
+    const run = async (asRaster) => {
+      const canvas = offscreenCanvas();
+      const shots = new Map();      // "pl:N" | "t:X" -> canvas
+      const times = wants.filter((w) => w.startsWith("t=")).map((w) => parseFloat(w.slice(2)));
+      let renderer = null;
+      const snap = (key) => {
+        const cam = renderer.camera;
+        const c = shots.get(key) ?? Object.assign(document.createElement("canvas"), { width: cam.pixel_width, height: cam.pixel_height });
+        c.getContext("2d").drawImage(canvas, 0, 0, c.width, c.height);
+        shots.set(key, c);
+      };
+      const res = await py2js.runPythonOnCanvas(prepared.code, canvas, {
+        ...prepared.options, quality, sceneName, mode: "normal", realtime: false,
+        drawFrames: asRaster, recordFrames: !asRaster,
+        onSceneReady: (scene) => {
+          const r = scene.renderer;
+          renderer = r;
+          const add = r.add_frame.bind(r);
+          r.add_frame = (frame, n = 1) => {
+            const before = r.frames.length, count = r.stats.frames;
+            add(frame, n);
+            if (r.frames.length > before) r.frames[r.frames.length - 1].pl = r.num_plays;
+            if (asRaster && r.stats.frames > count) {
+              snap("pl:" + r.num_plays);
+              const fps = r.camera.frame_rate;
+              for (const T of times) if (!shots.has("t:" + T) && r.stats.frames / fps > T) snap("t:" + T);
+            }
+          };
+        },
+      });
+      return { res, shots };
+    };
+    let out, asRaster = raster;
+    try { out = await run(asRaster); } catch (e) {
+      if (asRaster || !/cannot be serialized/i.test(e?.message ?? "")) throw e;
+      asRaster = true;
+      out = await run(true);
+    }
+    const { frames = [], meta } = out.res.result ?? {};
+    if (!asRaster) return { frames, meta, wanim, raster: false, pick: (w) => pickFrames(frames, meta?.frame_rate ?? 30, w) };
+    const png = new Map();
+    for (const [k, c] of out.shots) png.set(k, new Uint8Array(await (await new Promise((r) => c.toBlob(r, "image/png"))).arrayBuffer()));
+    const ends = [...png.keys()].filter((k) => k.startsWith("pl:")).sort((a, b) => +a.slice(3) - +b.slice(3)).map((k) => png.get(k));
+    const pick = (w) => {
+      if (w.startsWith("t=")) return [png.get("t:" + parseFloat(w.slice(2))) ?? ends.at(-1)].filter(Boolean);
+      if (w.startsWith("step=")) return [ends[Math.max(1, Math.min(ends.length, parseInt(w.slice(5), 10) || 1)) - 1]].filter(Boolean);
+      if (w === "steps") return ends;
+      return ends.slice(-1);
+    };
+    return { frames: [], meta, wanim, raster: true, pick };
   }
   get running() { return !!this.current; }
 
@@ -101,7 +226,7 @@ export class ManimRunner {
     if (reason) { this.onStatus(reason, ""); this.onLog("info", reason); }
   }
 
-  async run({ source, quality = "-qm", mode = "normal", sceneName, record = false, baseName = "scene" }) {
+  async run({ source, quality = "-qm", mode = "normal", sceneName, record = false, baseName = "scene", again = false }) {
     await this.stop();
     const q = QUALITY[quality] ?? QUALITY["-qm"];
     const run = { abort: new AbortController(), promise: null, recorder: null };
@@ -117,10 +242,14 @@ export class ManimRunner {
         this.canvas.width = q.w; this.canvas.height = q.h;
         run.recorder = this.startRecording(q, sceneName || baseName);
       }
-      const { source: code, physics } = rewritePhysicsImports(source);
-      run.promise = py2js.runPythonOnCanvas(code, this.canvas, {
+      const prepared = prepare(source, this.typst);
+      if (prepared.withTypst) {
+        await this.typesetTypst(prepared, sceneName, quality);
+        if (this.current !== run) return null;
+      }
+      run.promise = py2js.runPythonOnCanvas(prepared.code, this.canvas, {
         quality, mode, sceneName: sceneName || undefined, realtime: true, drawFrames: true, recordFrames: false,
-        ...(physics && { prelude: PRELUDE, preludeNames: PHYSICS_NAMES, globals: { __mp_engine: physicsEngine } }),
+        ...prepared.options,
         signal: run.abort.signal,
         onScene: (name) => { if (this.current === run) this.onStatus(`Playing ${name}`, "busy"); },
         onController: (c) => { this.controller = c; },
@@ -135,6 +264,13 @@ export class ManimRunner {
       this.onStatus(`Done${frames ? ` · ${frames} frames` : ""} · ${secs} s`, "ok");
       this.onLog("done", `Finished ${result?.sceneNames?.join(", ") || "scene"}${frames ? ` (${frames} frames)` : ""} in ${secs} s`);
       if (run.recorder) setTimeout(() => this.finishRecording(run), 300);
+      // Typst made only during the animation (in an updater…): typeset it now
+      // and play the scene again, once.
+      if (prepared.withTypst && this.typst.pending && !again && !record) {
+        const n = await this.typst.fill();
+        this.onLog("info", `Typeset ${n} more Typst snippet${n > 1 ? "s" : ""} made during the animation; playing again.`);
+        return this.run({ source, quality, mode, sceneName, record, baseName, again: true });
+      }
       return result;
     } catch (error) {
       if (this.current !== run) return null;

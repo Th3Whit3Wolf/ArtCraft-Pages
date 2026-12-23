@@ -1,0 +1,31 @@
+[package]
+name = "studio-pptx"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Typst to editable PowerPoint in the browser: the TJC-LP Typst fork's exporter, built to WebAssembly for Studio."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# The fork (https://github.com/TJC-LP/typst) is Typst 0.15.1 plus a .pptx
+# exporter. Its `develop` branch is the recommended one, with the newest
+# features; Cargo.lock pins the commit, and the Studio build moves it to
+# develop's latest (scripts/build_studio.sh). Keep the fork's Typst version
+# the same as typst.ts's (apps/studio/package.json).
+[dependencies]
+typst = { git = "https://github.com/TJC-LP/typst", branch = "develop" }
+typst-layout = { git = "https://github.com/TJC-LP/typst", branch = "develop" }
+typst-pptx = { git = "https://github.com/TJC-LP/typst", branch = "develop" }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
+serde_json = "1"
+wasm-bindgen = "=0.2.130"   # must match wasm-bindgen-cli in the workflow
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

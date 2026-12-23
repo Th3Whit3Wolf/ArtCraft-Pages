@@ -9,6 +9,10 @@ typst.toml), adds every package they import (exact versions, recursively),
 and writes <out>/preview/<name>-<version>.tar.gz plus <out>/index.json, which
 the editor uses for completions and its Packages list.
 
+With --local DIR, each folder of DIR that has a typst.toml is one of Studio's
+own packages: it's packed as <out>/studio/<name>-<version>.tar.gz (imported as
+@studio/<name>:<version>), and the Universe packages it imports are added.
+
 Packages come from a sparse, blob-less clone of github.com/typst/packages (the
 source of packages.typst.org), so only the chosen versions are downloaded.
 Files a package's typst.toml lists under `exclude` are left out, as on
@@ -138,6 +142,7 @@ def main() -> int:
     ap.add_argument("--typst", required=True, help="Studio's Typst version, e.g. 0.15.1")
     ap.add_argument("--out", required=True, type=Path, help="folder for preview/*.tar.gz and index.json")
     ap.add_argument("--repo", type=Path, default=None, help="where to keep the typst/packages clone")
+    ap.add_argument("--local", type=Path, default=None, help="folder of Studio's own packages (@studio/...)")
     args = ap.parse_args()
 
     repo = args.repo or args.out.parent / ".typst-packages"
@@ -164,6 +169,26 @@ def main() -> int:
     out_dir = args.out / "preview"
     out_dir.mkdir(parents=True, exist_ok=True)
     total = 0
+    own: list[dict] = []
+    for src in sorted(p.parent for p in (args.local.glob("*/typst.toml") if args.local else [])):
+        m = tomllib.loads((src / "typst.toml").read_text(encoding="utf-8")).get("package", {})
+        name, ver = m["name"], m["version"]
+        data, kept = pack(src, list(m.get("exclude", [])))
+        (args.out / "studio").mkdir(parents=True, exist_ok=True)
+        (args.out / "studio" / f"{name}-{ver}.tar.gz").write_bytes(data)
+        total += len(data)
+        deps = set()
+        for f in reachable(src, m.get("entrypoint", "lib.typ")):
+            deps.update(IMPORT_RE.findall((src / f).read_text(encoding="utf-8")))
+        own.append({
+            "name": name, "version": ver, "namespace": "studio", "requested": True,
+            "description": m.get("description", ""), "entrypoint": m.get("entrypoint", "lib.typ"),
+            "compiler": m.get("compiler", ""), "repository": m.get("repository", ""),
+            "categories": m.get("categories", []), "license": m.get("license", ""),
+            "deps": sorted(f"{d}:{v}" for d, v in deps), "bytes": len(data),
+        })
+        print(f"Studio package: @studio/{name}:{ver}  ({len(data) // 1024} KB)")
+        queue.extend((d, v, False) for d, v in sorted(deps))
     while queue:
         name, ver, requested = queue.pop(0)
         key = (name, ver)
@@ -195,7 +220,7 @@ def main() -> int:
         for d, v in sorted(deps):
             queue.append((d, v, False))
 
-    index = sorted(chosen.values(), key=lambda x: (not x["requested"], x["name"], [-n for n in vkey(x["version"])]))
+    index = own + sorted(chosen.values(), key=lambda x: (not x["requested"], x["name"], [-n for n in vkey(x["version"])]))
     (args.out / "index.json").write_text(json.dumps({"typst": args.typst, "packages": index}, indent=1))
     print(f"{len(index)} Typst packages, {total / 1e6:.1f} MB")
     return 0

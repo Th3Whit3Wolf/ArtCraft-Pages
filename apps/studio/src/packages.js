@@ -10,12 +10,22 @@ const IMPORT_AS = {
   "cetz-plot": ": plot, chart", based: ": base64", numbly: ": numbly", pinit: ": *",
   physica: ": *", unify: ": num, unit, qty, numrange, qtyrange", mitex: ": *",
   showybox: ": showybox", "gentle-clues": ": *", theorion: ": *", timeliney: "",
+  sanor: ": *", merman: ": mermaid", typart: " as ta", primaviz: ": *",
+  "radial-heatmap": ": radial-heatmap",
 };
 
+export const specOf = (p) => (p.path ? p.path : `@${p.namespace ?? "preview"}/${p.name}:${p.version}`);
 export function importLine(p) {
+  if (p.path) return `#import "${p.path}": ${p.names}`;
   const as = IMPORT_AS[p.name] ?? ": *";
-  return `#import "@preview/${p.name}:${p.version}"${as}`;
+  return `#import "${specOf(p)}"${as}`;
 }
+
+// Not a package: Studio's helper for pictures of the project's Manim scenes.
+export const MANIM_HELPER = {
+  name: "manim", version: "", path: "/.studio/manim.typ", names: "manim, manim-steps", requested: true, builtin: true,
+  description: "Pictures of this project's Manim scenes (vector), rendered by Studio: manim(\"scene.py\", \"Scene\", t: 1.5) for one frame, manim-steps(…) for the end of each animation, e.g. one per click on a slide.",
+};
 
 const depVersion = (p, name) => (p.deps ?? []).find((d) => d.startsWith(name + ":"))?.split(":")[1];
 
@@ -116,6 +126,54 @@ def greet(name):
 #pinit-point-from(2)[It's important!]
 `,
   numbly: () => `#set heading(numbering: numbly("{1}.", "{1}.{2}"))
+`,
+  sanor: () => `#set page(paper: "presentation-16-9")
+#set text(size: 24pt)
+
+#slide(s => ([
+  #let tag = tag.with(s)
+  = Step by step
+  #tag("lead")[Each \`s.push\` is one click.]
+  #s.push(1)
+  #pause(s, [- First point])
+  #s.push(1)
+  #pause(s, [- Second point])
+  #s.push(apply("lead", text.with(fill: red)))
+], s))
+`,
+  merman: () => `#mermaid("
+flowchart LR
+  A[Write] --> B{Review}
+  B -->|ok| C[Publish]
+  B -->|changes| A
+")
+`,
+  typart: () => `#ta.cycle[
+  - Plan
+  - Do
+  - Check
+  - Act
+]
+`,
+  primaviz: () => `#bar-chart(
+  (labels: ("Q1", "Q2", "Q3", "Q4"), values: (12, 19, 7, 15)),
+  title: "Sales",
+)
+`,
+  manim: (p) => `#manim("${p.file ?? "scene.py"}", "${p.scene ?? "MyScene"}", width: 80%)
+
+// One picture per animation, one per click on a Touying slide:
+// #alternatives(..manim-steps("${p.file ?? "scene.py"}", "${p.scene ?? "MyScene"}", width: 80%))
+`,
+  "radial-heatmap": () => `#radial-heatmap(
+  (
+    rows: ("Mon", "Tue", "Wed", "Thu", "Fri"),
+    cols: range(24).map(h => str(h)),
+    values: range(5).map(d => range(24).map(h => calc.sin(h / 24 * 2 * calc.pi - d) + d / 2)),
+  ),
+  radius: 6cm,
+  legend-title: [Load],
+)
 `,
   based: () => `#image(base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="), width: 1cm)
 `,

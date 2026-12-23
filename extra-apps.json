@@ -45,6 +45,19 @@
       "website": "https://typst.app/docs/",
       "source": "local",
       "path": "build/studio"
+    },
+    {
+      "id": "sculta",
+      "name": "Sculta",
+      "tagline": "Model 3D parts in code (Sculta-Pipe): live 3D view, blueprints, export to GLB, STEP, 3MF, STL and OBJ",
+      "repo": "wrong-nebula/sculta",
+      "publisher": "wrong-nebula",
+      "color": "#2a95c9",
+      "ink_light": "#1a6f99",
+      "ink_dark": "#5fd0ff",
+      "website": "https://github.com/wrong-nebula/sculta#readme",
+      "source": "local",
+      "path": "build/sculta"
     }
   ]
 }

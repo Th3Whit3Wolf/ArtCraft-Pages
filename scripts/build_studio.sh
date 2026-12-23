@@ -7,14 +7,18 @@
 #   studio.js / studio.css      the app, with a slim Monaco editor (esbuild)
 #   editor.worker.js            Monaco's worker
 #   typst.worker.js             Typst compiler + renderer (typst.ts)
-#   pptx.js                     PowerPoint export (PptxGenJS), loaded when used
+#   pptx.js                     PowerPoint export as pictures (PptxGenJS), loaded when used
+#   pptx.worker.js, pptx/       editable PowerPoint export (TJC-LP Typst fork, Rust), if Rust is there
 #   wasm/                       typst.ts WebAssembly (compiler ~28 MB, renderer ~1 MB)
 #   fonts/                      Typst's standard text fonts (typst-assets)
 #   fonts/extra/                fonts loaded only when a document names them (Fira)
 #   packages/preview/*.tar.gz   Typst packages shipped with the site (packages.txt + deps)
+#   packages/studio/*.tar.gz    Studio's own Typst packages (apps/studio/typst-packages/*), as @studio/…
 #   packages/index.json         what's shipped, for the editor's completions and Packages list
 #   wanim/                      Wanim's browser bundles, built from source
 #   wanim/fonts/                Wanim's text fonts (if they could be fetched)
+# With STUDIO_SINGLE_HTML=<path>, also writes the whole app as one HTML file
+# that works when opened from disk (scripts/build_studio_single.py).
 # Nothing is loaded from a CDN at run time except Typst Universe packages that
 # aren't shipped here (fetched from packages.typst.org on first use).
 set -euo pipefail
@@ -25,7 +29,7 @@ APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../apps/studio" && pwd)"
 TYPST_ASSETS_TAG="v0.13.1"                     # the text fonts typst.ts expects (same in 0.7 and 0.8)
 TYPST_VERSION="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['typstVersion'])" "$APP_DIR/package.json")"
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD_ID="$( (cat "${BASH_SOURCE[0]}" "$SCRIPTS_DIR/studio_packages.py" "$SCRIPTS_DIR/patch_rapydscript.py"; find "$APP_DIR" -type f ! -path '*/node_modules/*' -print0 | sort -z | xargs -0 cat) | sha256sum | cut -c1-12)"
+BUILD_ID="$( (cat "${BASH_SOURCE[0]}" "$SCRIPTS_DIR/studio_packages.py" "$SCRIPTS_DIR/patch_rapydscript.py" "$SCRIPTS_DIR/build_studio_single.py"; find "$APP_DIR" -type f ! -path '*/node_modules/*' -print0 | sort -z | xargs -0 cat) | sha256sum | cut -c1-12)"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -60,7 +64,7 @@ elif "try {\n      const value = win[key];" in s:
 else:
     sys.exit("Wanim changed upstream: discoverScenes not found; check the Firefox patch")
 PY
-  # Studio's Python libraries (manim_physics): a "prelude" of Python source
+  # Studio's Python libraries (manim_physics, Typst mobjects): a "prelude" of Python source
   # compiled together with the user's code (one module, so one rapydscript
   # runtime), whose classes count as built-ins (its Scene classes don't play
   # as scenes). Error line numbers are mapped back. Also extra JS globals
@@ -80,7 +84,7 @@ new = """  const preludeSource: string = (options as Any).prelude ?? "";
   const { js, numpyNames } = await compilePython(fullSource).catch((e: Any) => {
     if (preludeLines && e && typeof e.message === "string") {
       e.message = e.message.replace(/scene\\.py:(\\d+)/g, (_m: string, n: string) =>
-        +n > preludeLines ? `scene.py:${+n - preludeLines}` : `manim_physics.py:${n}`);
+        +n > preludeLines ? `scene.py:${+n - preludeLines}` : `${(options as Any).preludeName ?? "prelude.py"}:${n}`);
     }
     throw e;
   });
@@ -171,7 +175,7 @@ ESBUILD="$NM/.bin/esbuild"
 export NODE_PATH="$NM"
 "$ESBUILD" "$APP_DIR/src/main.js" --bundle --format=esm --minify --target=es2022 \
   --alias:monaco="$work/monaco-entry.js" --external:wanim --external:numpy-ts --external:py2js \
-  --loader:.ttf=file --loader:.py=text --asset-names=[name] --outfile="$site/studio.js" --log-level=warning
+  --loader:.ttf=file --loader:.py=text --define:__SINGLE_FILE__=false --asset-names=[name] --outfile="$site/studio.js" --log-level=warning
 "$ESBUILD" "$work/editor-worker-entry.js" --bundle --format=esm --minify --outfile="$site/editor.worker.js" --log-level=warning
 "$ESBUILD" "$APP_DIR/src/typst.worker.js" --bundle --format=esm --minify --target=es2022 --outfile="$site/typst.worker.js" --log-level=warning
 # PowerPoint export, loaded only when used.
@@ -193,10 +197,11 @@ while read -r f; do
   cp "$work/typst-assets/files/fonts/$f" "$site/fonts/" || { echo "missing font $f"; exit 1; }
 done <<< "$FONT_LIST"
 cp "$work/typst-assets/LICENSE"* "$site/fonts/" 2>/dev/null || true
+python3 -c "import json,sys; json.dump({'text': [l for l in sys.argv[2].splitlines() if l]}, open(sys.argv[1], 'w'))" "$site/fonts/index.json" "$FONT_LIST"
 
 # Packages listed in apps/studio/packages.txt, plus what they import.
 python3 "$SCRIPTS_DIR/studio_packages.py" --list "$APP_DIR/packages.txt" --typst "$TYPST_VERSION" \
-  --out "$site/packages" --repo "$work/typst-packages"
+  --out "$site/packages" --repo "$work/typst-packages" --local "$APP_DIR/typst-packages"
 
 # Extra fonts, loaded only by documents that name them: Fira Sans/Mono/Math,
 # which touying's Metropolis theme suggests (SIL Open Font License).
@@ -235,6 +240,41 @@ json.dump({"families": fams}, open(sys.argv[2], "w"), indent=1)
 print("Extra fonts:", ", ".join(f"{k} ({len(v)})" for k, v in fams.items()))
 PY
 
+# ---------------------------------------------------------------- editable PowerPoint
+# The TJC-LP Typst fork's .pptx exporter, compiled to WebAssembly
+# (apps/studio/pptx-wasm). Needs Rust with the wasm32-unknown-unknown target
+# and wasm-bindgen-cli (same version as Cargo.toml's wasm-bindgen); without
+# them Studio is built without the editable export.
+PPTX_DIR="$APP_DIR/pptx-wasm"
+PPTX_TARGET="${CARGO_TARGET_DIR:-$PPTX_DIR/target}"
+if command -v cargo >/dev/null && command -v wasm-bindgen >/dev/null \
+   && rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown; then
+  echo "Building the PowerPoint exporter (Rust → WebAssembly)…"
+  # Follow the fork's develop branch (its recommended line): move Cargo.lock
+  # to develop's latest commit, unless PPTX_LOCKED=1 asks for the pinned one.
+  if [ "${PPTX_LOCKED:-}" != "1" ]; then
+    (cd "$PPTX_DIR" && cargo update -p typst-pptx --quiet) || echo "warning: couldn't update the Typst fork; using the commit in Cargo.lock"
+  fi
+  echo "Typst fork: $(grep -A2 'name = "typst-pptx"' "$PPTX_DIR/Cargo.lock" | sed -n 's/.*#\([0-9a-f]\{7\}\).*/develop @ \1/p')"
+  if (cd "$PPTX_DIR" && CARGO_TARGET_DIR="$PPTX_TARGET" cargo build --release --locked --target wasm32-unknown-unknown) \
+     && wasm-bindgen --target web --no-typescript --out-dir "$work/pptx-pkg" --out-name studio_pptx \
+          "$PPTX_TARGET/wasm32-unknown-unknown/release/studio_pptx.wasm"; then
+    if command -v wasm-opt >/dev/null; then
+      wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+        "$work/pptx-pkg/studio_pptx_bg.wasm" -o "$work/pptx-pkg/studio_pptx_bg.wasm" || true
+    fi
+    mkdir -p "$site/pptx"
+    cp "$work/pptx-pkg/studio_pptx_bg.wasm" "$site/pptx/"
+    "$ESBUILD" "$APP_DIR/src/pptx.worker.js" --bundle --format=esm --minify --target=es2022 \
+      --alias:studio-pptx="$work/pptx-pkg/studio_pptx.js" --outfile="$site/pptx.worker.js" --log-level=warning
+    echo "PowerPoint exporter: $(du -h "$site/pptx/studio_pptx_bg.wasm" | cut -f1)"
+  else
+    echo "warning: the PowerPoint exporter didn't build; Studio is built without the editable export"
+  fi
+else
+  echo "Note: no Rust/wasm-bindgen here, so Studio is built without the editable PowerPoint export"
+fi
+
 # ---------------------------------------------------------------- page
 cp "$APP_DIR/index.html" "$APP_DIR/style.css" "$APP_DIR/icon.svg" "$site/"
 
@@ -244,3 +284,9 @@ cat > "$OUT/.source.json" <<EOF
 {"repo": "${GITHUB_REPOSITORY:-Acfboy/Wanim}", "commit": "$WANIM_SHA", "date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)", "version": "$(date -u +%Y.%m.%d)", "typst_ts": "$TYPST_TS_VERSION", "wanim": "${WANIM_SHA:0:7}", "build": "$BUILD_ID"}
 EOF
 echo "built into $OUT ($(du -sh "$OUT" | cut -f1)): typst.ts $TYPST_TS_VERSION, Wanim ${WANIM_SHA:0:7}"
+
+# Optional: the same app as one HTML file that works from file:// too.
+if [ -n "${STUDIO_SINGLE_HTML:-}" ]; then
+  python3 "$SCRIPTS_DIR/build_studio_single.py" --built "$OUT" --node-modules "$NM" \
+    --monaco-entry "$work/monaco-entry.js" --out "$STUDIO_SINGLE_HTML" --pptx-glue "$work/pptx-pkg/studio_pptx.js"
+fi
