@@ -12,6 +12,7 @@ touying          # presentations: themes, #pause animations, speaker notes
 polylux          # presentations, simpler
 pinit            # point at things on a slide with arrows
 numbly           # heading numbering (touying's examples use it)
+sanor            # fine-grained step animations for slides
 
 # Drawing, diagrams and plots
 cetz             # drawing (like TikZ)
@@ -19,7 +20,9 @@ cetz-plot        # plots and charts for cetz
 fletcher         # arrow diagrams and flowcharts
 lilaq            # data plots
 timeliney        # Gantt charts and timelines
-merman           # Mermaid diagrams
+primaviz         # 50+ chart types (bar, pie, heatmap, radial bar, sankey…)
+merman           # Mermaid diagrams (flowcharts, sequence diagrams…)
+typart           # SmartArt-style diagrams and flowcharts
 
 # Code
 codly            # nicer code blocks
@@ -34,7 +37,3 @@ theorion         # theorems, definitions, proofs
 physica          # physics and math notation
 unify            # numbers and SI units
 mitex            # write LaTeX math in Typst
-
-
-# Misc
-conch            # Shell simulator
