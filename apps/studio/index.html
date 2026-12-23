@@ -109,7 +109,8 @@
               <button type="button" data-act="export-pdf">PDF</button>
               <button type="button" data-act="export-svg">SVG (whole document)</button>
               <button type="button" data-act="export-png">PNG (one per page)</button>
-              <button type="button" data-act="export-pptx">PowerPoint (.pptx)</button>
+              <button type="button" data-act="export-pptx-editable" title="Text, tables, charts and equations stay editable (TJC-LP Typst fork)">PowerPoint, editable (.pptx)</button>
+              <button type="button" data-act="export-pptx" title="Each slide is a picture: looks exactly like the PDF">PowerPoint, pictures (.pptx)</button>
             </div>
           </div>
           <div class="menu">
@@ -125,7 +126,15 @@
                   <option value="2400">2400 px</option>
                 </select>
               </label>
-              <label><input type="checkbox" id="opt-pptx-vector"> PowerPoint: vector slides (sharper; PowerPoint 365 can “Convert to Shape”)</label>
+              <label>PowerPoint: slide steps (<code>#pause</code>)
+                <select id="opt-pptx-steps">
+                  <option value="fade">Click animations, fade in</option>
+                  <option value="appear">Click animations, appear</option>
+                  <option value="separate">One slide per step</option>
+                </select>
+              </label>
+              <label><input type="checkbox" id="opt-pptx-transition"> PowerPoint: fade between slides</label>
+              <label><input type="checkbox" id="opt-pptx-vector"> PowerPoint pictures: vector (sharper; PowerPoint 365 can “Convert to Shape”)</label>
               <label>PNG export resolution
                 <select id="opt-dpi">
                   <option value="1">72 dpi</option>
